@@ -1,5 +1,17 @@
 # CHANGELOG.md
 
+## 8.0.7 (TBD)
+
+#### Changes
+
+- fixed a rare timing issue that could leave a stale passkey or recovery words after concurrent calls (found by TLA+ models)
+-
+
+#### Security
+
+- cleaner browser memory of lingering passwords after multi loop decryption [thanks to Aakash (@aaka3h)]
+- updated packages
+
 ## 8.0.6 (2026-11-24)
 
 #### Changes

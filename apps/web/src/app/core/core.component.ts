@@ -453,10 +453,10 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          this.showProgress.set(true);
       }
 
-      if (cdInfo.lp === cdInfo.lpEnd) {
-         this._usedPasswords = [];
-      } else {
+      if (encrypting && cdInfo.lp < cdInfo.lpEnd) {
          this._usedPasswords.push(pwd);
+      } else {
+         this._usedPasswords = [];
       }
 
       this._actionStart = Date.now();
@@ -575,7 +575,6 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
             this.onClearClear();
          }*/
       } catch (something) {
-         this._usedPasswords = [];
          if (!ProcessCancelled.isProcessCancelled(something)) {
             console.error(something);
             let msg = 'Could not encrypt text';
@@ -586,6 +585,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          }
          this._updateInputTips();
       } finally {
+         this._usedPasswords = [];
          this.showProgress.set(false);
          this._usingFile = false;
       }
@@ -670,6 +670,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          }
          this._updateInputTips();
       } finally {
+         this._usedPasswords = [];
          this.showProgress.set(false);
          this._usingFile = false;
       }
@@ -748,6 +749,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
             );
          }
       } finally {
+         this._usedPasswords = [];
          this.showProgress.set(false);
          this._usingFile = false;
       }
@@ -834,6 +836,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
             );
          }
       } finally {
+         this._usedPasswords = [];
          this.showProgress.set(false);
          this._usingFile = false;
       }

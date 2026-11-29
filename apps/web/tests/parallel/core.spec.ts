@@ -104,4 +104,36 @@ test.describe('main page', () => {
       await cipherInput.press('Backspace');
       await expect(warnings).toHaveCount(0);
    });
+
+   testWithAuth('a later loop rejects a password used in an earlier loop', async ({ authFixture }) => {
+      const { page } = authFixture;
+      const testUser = await authFixture.createTestUser(authFixture.memAuthenticator());
+      const heading = new RegExp(testUser.userName);
+      const loopPasswords = [PASSWORD, 'Bv4!tNe8@zYs1', 'Hq3%wJc6&mUd5'];
+      const loopPrompt = (loop: number) => async () => {
+         await expect(page.getByText(`loop ${loop} of 3`)).toBeVisible({ timeout: 10000 });
+      };
+
+      await page.getByRole('button', { name: 'Advanced Options' }).click();
+      await page.locator('input[name="loops"]').fill('3');
+      await page.keyboard.press('Tab');
+
+      const cipherInput = page.locator('textarea#cipherInput');
+      await page.locator('textarea#clearInput').fill('secret');
+      await page.getByRole('button', { name: 'Encrypt Text' }).click();
+      await fillPwdAndAccept(page, heading, loopPasswords[0], undefined, 'enc', loopPrompt(1));
+      await fillPwdAndAccept(page, heading, loopPasswords[1], undefined, 'enc', loopPrompt(2));
+
+      await loopPrompt(3)();
+      const passwordInput = page.locator('input#password');
+      await passwordInput.fill(loopPasswords[0]);
+      await page.getByRole('button', { name: 'Accept' }).click();
+      // A rejected password should keep the prompt open and return focus to the password field
+      await expect(passwordInput).toBeFocused();
+      await expect(page.getByText('loop 3 of 3')).toBeVisible();
+      await expect(cipherInput).toBeEmpty();
+
+      await fillPwdAndAccept(page, heading, loopPasswords[2], undefined, 'enc', loopPrompt(3));
+      await expect(cipherInput).not.toBeEmpty({ timeout: 10000 });
+   });
 });
