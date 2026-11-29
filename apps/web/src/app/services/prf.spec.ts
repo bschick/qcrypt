@@ -112,6 +112,18 @@ describe('prf helpers', () => {
       await expect(prfDecrypt(cipherText, wrongKey, userId)).rejects.toThrow();
    });
 
+   it('prfDecrypt rejects a plaintext of the wrong length', async () => {
+      const userId = bytesToBase64(getRandom(cc.USERID_BYTES));
+      const prfKey = getRandom(cc.KEY_BYTES);
+      const valid = await prfEncrypt(getRandom(cc.USERCRED_BYTES), prfKey.slice(0), userId);
+      await expect(prfDecrypt(valid, prfKey.slice(0), userId)).resolves.toHaveLength(cc.USERCRED_BYTES);
+
+      for (const length of [cc.USERCRED_BYTES - 1, cc.USERCRED_BYTES + 1]) {
+         const cipherText = await prfEncrypt(getRandom(length), prfKey.slice(0), userId);
+         await expect(prfDecrypt(cipherText, prfKey.slice(0), userId)).rejects.toThrow();
+      }
+   });
+
    it('prfEncrypt rejects an all-zero key', async () => {
       const userId = bytesToBase64(getRandom(cc.USERID_BYTES));
       const plainText = getRandom(cc.USERCRED_BYTES);

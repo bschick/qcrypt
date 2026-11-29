@@ -340,7 +340,12 @@ export class AuthenticatorService {
       try {
          // This will fail if another tab has logged in with a different pkID, and this tab has not updated
          const clearStream = await this._cipherSvc.decryptStream(streamFromBase64(userCredEnc), keyProvider);
-         return await readStreamAll(clearStream);
+         const userCred = await readStreamAll(clearStream);
+         if (userCred.byteLength !== cc.USERCRED_BYTES) {
+            userCred.fill(0);
+            throw new Error(`invalid user credential length: ${userCred.byteLength}`);
+         }
+         return userCred;
       } catch (err) {
          console.error('userCredEnc decrypt failed', err);
          this.logout(false);
