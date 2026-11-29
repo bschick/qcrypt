@@ -24,6 +24,7 @@ import { describe, it, beforeAll, afterAll, expect } from 'vitest';
 import * as api from '@qcrypt/api';
 import {
    addPasskey,
+   expectListedPasskeys,
    expectPasskeyDeleted,
    getJson,
    postJson,
@@ -115,6 +116,42 @@ describe('passkey limit', () => {
       expect(atLimit.status).toBe(400);
 
       await removePasskey(account, addedId);
+   });
+
+   it('refuses concurrent passkey/verify requests past the count limit', async () => {
+      const account = user!;
+      const auth = { 'x-csrf-token': account.csrf };
+      setSessionSigner(account.userId, account.userCred);
+
+      // Six requests for the one free slot, sent together so their count checks overlap
+      const adds: { id: string; body: ReturnType<typeof api.makeAddVerifyRequest> }[] = [];
+      for (let count = 0; count < 6; count++) {
+         const opts = await getJson('/v1/passkeys/options', auth, account.cookie);
+         expect(opts.status).toBe(200);
+         const added = await registerNewCredential(account, opts.data);
+         adds.push({
+            id: added.attestation.id,
+            body: api.makeAddVerifyRequest(added.attestation as api.RegistrationFields, {
+               challenge: opts.data.challenge,
+               passkeyUserCredEnc: added.passkeyUserCredEnc,
+            }),
+         });
+      }
+
+      const results = await Promise.all(
+         adds.map((add) => postPasskeyVerify(account, add.body, account.csrf, account.cookie)),
+      );
+      const addedIds = adds.filter((_, pos) => results[pos].status === 200).map((add) => add.id);
+      credIds.push(...addedIds);
+
+      try {
+         expect(results.map((res) => res.status).sort()).toEqual([200, 400, 400, 400, 400, 400]);
+         await expectListedPasskeys('/v1/user', credIds, account.csrf, account.cookie);
+      } finally {
+         for (const credId of addedIds) {
+            await removePasskey(account, credId);
+         }
+      }
    });
 
    it('returns passkeys in credential id order', async () => {
