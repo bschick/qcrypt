@@ -120,29 +120,29 @@ The name each model uses for a `main.tex` symbol.
 | u_i in the new passkey's user handle | `hui` | at add passkey and recovery, the session's or words' `ui`, checked against `oui`; `MUT_SERVERHANDLE` takes `oui` |
 | ar.u_h, which the browser sets to u_i | `uh` | the user id the server's auth/verify handler receives |
 | u_r, u_r‖u_i | `ur`, `rsec(ur, ui)` | |
-| sk_U, pk_U | `proofKey(uc)`, `pkU` = `sig_pk(proofKey(uc))` | |
+| sk_U, pk_U | `userCredKey(uc)`, `pkU` = `sig_pk(userCredKey(uc))` | |
 | sk_R, pk_R | `recoveryKey(ur, ui)`, `pkR` | |
 | p_S, p_R | `PS`, `wa_prf(credKey, PS)` | |
 | cd_p, cd_r, cd_u | `cdp`, `cdr`, `cdu` | |
 | u_t, the user credential tag in a user handle | `uctag(uc, ui)`; `NOTAG` for an untagged handle | a one-way function of u_c, output on c when each passkey is created |
 | u_w, the recovery tag in a 27-word set | `rctag(uc, rsec(ur, ui))`; `NOTAG` for a 24-word set | can be matched by whoever holds the set's u_r, which `LEAK_WORDS` and `STOLENWORDS` give the attacker |
-| prf | `PRF0`, `PRF1`; `sprf`, `sprf2` in replies | `sprf2` is the tex's prf^* |
+| prf, prf^* | `PRF0`, `PRF1`; `sprf`, `sprf2` in replies | a reply's prf^* is `sprf`, except in a recovery, where `sprf` is recover3's and `sprf2` is recover/verify's |
 | pkId, pk_M | `credId`, `credPk` = `wa_pk(credKey)` | `spkId` in a sign-in reply, which the session uses without the tex's comparison with ar.pkId. Registration and recovery replies carry no pkId, and the session uses `credId` |
 | M's passkey secret | `credKey` | |
 | ro, rr | `(ch, oui)`, `regr(credId, credPk, adata(RPID, UV1), cdj(WA_CREATE, ch, ORIGIN))` | |
 | ar | `(credId, uh, ad, cd, wa_sign(credKey, (ad, cd)))` | `cdj(WA_GET, ch, ORIGIN)` |
 | o | `ORIGIN` | |
-| ch | `ch`, `chR` | `chR` is the confirm challenge |
-| n_P, n_R | `nP`, `nPR` | |
-| m_U, m_R, m_G | `muc(ui, mth, pth, nP, sha256(bd))`, `mrc(ui, nPR)`, `mrg(ui, ch, pkU)` | no timestamps or qs; the challenge form of m_U has ch in nP's place |
-| σ_U, σ_R, σ_G | `sig_sign(proofKey(uc), ...)`, `sig_sign(recoveryKey(ur, ui), ...)` | |
+| ch | `ch`, `chC` | `chC` is the confirm challenge |
+| n_P, n_R | `nP`, `nR` | |
+| m_U, m_R, m_G | `mU(ui, mth, pth, nP, sha256(bd))`, `mR(ui, nR)`, `mG(ui, ch, pkU)` | no timestamps or qs; the challenge form of m_U has ch in nP's place |
+| σ_U, σ_R, σ_G | `sig_sign(userCredKey(uc), ...)`, `sig_sign(recoveryKey(ur, ui), ...)` | |
 | sc_U, sc_P, sc_R, sc_W, sc_G | `SCU`, `SCP`, `SCR`, `SCW`, `SCG` | sc_P for the challenge form of σ_U, sc_G for σ_G |
 | ck, cs | `cookie(ui, sid)`, `csmac(skJWT, ui, sid)` | |
 | H_2 | `sha256` | |
 | b | the binding slot of `chal`: `pkU` for "reg" and "add", `(pkR, cnt)` for "confirm", `(pkR, cnt, pkU)` for "recover", `NOBIND` for "auth" | pk_U and `cnt` are compared, pk_R is not; the code also binds "confirm" to pk_U |
 | c_A | `cnt`, a fresh name for each value an increment produces | only the values a challenge is bound to |
 | "reg", "add", "auth", "recover", "confirm" | `PREG`, `PADD`, `PAUTH`, `PRECOVER`, `PCONFIRM` | |
-| "api", "words" | `NAPI`, `NREC` | |
+| "api", "words" | `NAPI`, `NWORDS` | |
 
 **Persisted state:**
 

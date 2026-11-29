@@ -189,7 +189,7 @@ path. A no-PRF reg/verify body carries u_c, so the no-PRF `log` variants other t
 | `login-log-noaddchal` | PRF | passkey-add challenge | **attack**: passkeys/verify | hold |
 | `login-log-noapinonce-noaddchal` | PRF | both of those | **attack**: authorized requests, passkeys/verify | hold |
 | `login-log-noregchal` | PRF | registration challenge | holds: the existing-user check blocks it | hold |
-| `recovery-log-norecnonce` | PRF | `'words'`, used by recover3 and replace words | **attack**: recover3 | hold |
+| `recovery-log-nowordsnonce` | PRF | `'words'`, used by recover3 and replace words | **attack**: recover3 | hold |
 | `recovery-log-noconfirmchal` | PRF | confirm challenge | holds: the authCount binding blocks it | hold |
 | `recovery-log-noconfirmchal-nobind` | PRF | confirm challenge, and no binding check | **attack**: confirm | hold: recover/verify needs a proof made with u_c |
 | `recovery-log-noconfirmchal-nobind-noproof` | PRF | confirm challenge, no binding check, and no recover/verify proof | **attack**: confirm, recover/verify | A-R1 **attack** |
@@ -202,7 +202,7 @@ path. A no-PRF reg/verify body carries u_c, so the no-PRF `log` variants other t
 | `recovery-log-onectx` | PRF | none, with one context for replace and recover | holds | hold |
 | `recovery-log-onectx-noreplnonce` | PRF | replace words' nonce, with one context | **attack**: recover3 | A-V1 **attack** |
 | `login-noprf-log-noauthchal` | no-PRF | auth challenge | **attack**: all but registration | A-L1, A-R1, A-Z1, A-K2 and u_c secrecy **attack** |
-| `recovery-noprf-log-norecnonce` | no-PRF | `'words'` | **attack**: all but registration | all **attack** except word secrecy |
+| `recovery-noprf-log-nowordsnonce` | no-PRF | `'words'` | **attack**: all but registration | all **attack** except word secrecy |
 | `recovery-noprf-log-noconfirmchal` | no-PRF | confirm challenge | holds: the authCount binding blocks it | hold |
 | `recovery-noprf-log-noconfirmchal-nobind` | no-PRF | confirm challenge, and no binding check | **attack**: confirm | hold: recover/verify needs a proof made with u_c |
 | `recovery-noprf-log-noconfirmchal-nobind-noproof` | no-PRF | confirm challenge, no binding check, and no recover/verify proof | **attack**: all but registration | all **attack** except word secrecy |
