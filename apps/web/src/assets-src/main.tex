@@ -142,7 +142,6 @@ $n_S$ & \textrm{ - 128 bit pseudo random salt}\\
 $N$ & \textrm{ - Block number}\\
 $p$ & \textrm{ - Password text}\\
 $|p|$ & \textrm{ - }$p$\textrm{ byte length}\\
-$r$ & \textrm{ - 384 bits of pseudo random data}\\
 $t$ & \textrm{ - 256 bit MAC tag}\\
 $t_L$ & \textrm{ - Preceding 256 bit MAC tag, or the single byte }\texttt{0x00}\textrm{ at the}\\
 & \phantom{\textrm{ - }}\textrm{start of a loop}\\
@@ -175,9 +174,8 @@ $v$ & \textrm{ - Cipher data version: 8}\\
 \multicolumn{2}{@{}l}{$\mathit{LOOP}: B\textrm{ compute} $}\\
 &$t_L = \mathtt{0x00}$\\
 &$A\rightarrow B: p,h\textrm{ or }\emptyset,a $\\
-&$r = R(384)$\\
-&$n_S = r[0:128)$\\
-&$n_{\mathit{IV}} = r[128:128+|n_{\mathit{IV}}|)$\\
+&$n_S = R(128)$\\
+&$n_{\mathit{IV}} = R(|n_{\mathit{IV}}|)$\\
 &$n_{\mathit{IVH}} = D_H(2,\mathit{kp}_H,H_{n_{\mathit{IV}}}(n_S,a,v,\mathit{lp},|e|))$\\
 &$k_H = D_H(1,\mathit{kp}_H,H_{u_c}(n_S,a,v,\mathit{lp},|e|))$\\
 &$k_S = D_H(1,\mathit{kp}_S,H_{u_c}(n_S,a,v,\mathit{lp},|e|))$\\
@@ -216,8 +214,7 @@ $v$ & \textrm{ - Cipher data version: 8}\\
 
 \begin{tabular}{@{}p{5mm} l}
 
-\multicolumn{2}{@{}l}{$r = R(384)$}\\
-\multicolumn{2}{@{}l}{$n_{\mathit{IV}} = r[0:|n_{\mathit{IV}}|)$}\\
+\multicolumn{2}{@{}l}{$n_{\mathit{IV}} = R(|n_{\mathit{IV}}|)$}\\
 \multicolumn{2}{@{}l}{$f = \textrm{1 if \boxed{\text{TERM}} else 0}$}\\
 \multicolumn{2}{@{}l}{$\mathit{ad}_F = f \mathbin\Vert a \mathbin\Vert n_{\mathit{IV}}$}\\
 \multicolumn{2}{@{}l}{$k_{MN} = D_H(N,\mathit{kp}_B,H_{k_{M0}}(n_S,a,v,\mathit{lp},|e|))$}\\
@@ -325,7 +322,6 @@ $|n_{\mathit{IV}}|$ & \textrm{ - }$n_{\mathit{IV}}$\textrm{ bit length: 192}\\
 $n_S$ & \textrm{ - 128 bit pseudo random salt}\\
 $p_R$ & \textrm{ - 256 bit passkey PRF output}\\
 $\mathit{pkId}$ & \textrm{ - Passkey credential identifier}\\
-$r$ & \textrm{ - 320 bits of pseudo random data}\\
 $s$ & \textrm{ - IndexedDB slot label: ``user-cred-key''}\\
 $t$ & \textrm{ - 256 bit MAC tag}\\
 $u_c$ & \textrm{ - 256 bit user credential (plaintext)}\\
@@ -344,9 +340,8 @@ $v$ & \textrm{ - Cipher data version: 8}\\
 
 \begin{tabular}{@{}p{5mm} l}
 \multicolumn{2}{@{}l}{$\textrm{where }(k, \mathit{cd}_x) \in \{(k_L, \mathit{cd}_u), (p_R, \mathit{cd}_p), (u_r \mathbin\Vert u_i, \mathit{cd}_r)\}$}\\
-\multicolumn{2}{@{}l}{$r = R(320)$}\\
-\multicolumn{2}{@{}l}{$n_S = r[0:128)$}\\
-\multicolumn{2}{@{}l}{$n_{\mathit{IV}} = r[128:128 + |n_{\mathit{IV}}|)$}\\
+\multicolumn{2}{@{}l}{$n_S = R(128)$}\\
+\multicolumn{2}{@{}l}{$n_{\mathit{IV}} = R(|n_{\mathit{IV}}|)$}\\
 \multicolumn{2}{@{}l}{$k_M = D_H(0, \mathit{kp}_M, H_k(n_S, a, v, \mathit{lp}, |e|, e))$}\\
 \multicolumn{2}{@{}l}{$k_S = D_H(1, \mathit{kp}_S, H_k(n_S, a, v, \mathit{lp}, |e|, e))$}\\
 \multicolumn{2}{@{}l}{$\mathit{ad}_F = f \mathbin\Vert a \mathbin\Vert n_{\mathit{IV}} \mathbin\Vert n_S \mathbin\Vert i \mathbin\Vert \mathit{le} \mathbin\Vert \mathit{lp} \mathbin\Vert
