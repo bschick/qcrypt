@@ -1246,6 +1246,8 @@ async function putRecover3Key(httpDetails: HttpDetails, verifiedUser: VerifiedUs
          throw new ParamError('invalid user credential');
       }
       updates.userCredEnc = recover3KeyRequest.userCredEnc;
+   } else if (recover3KeyRequest.userCredEnc) {
+      throw new ParamError(`unexpected recovery userCred ciphertext ${verifiedUser.userId}`);
    }
 
    const patched = await _patchUserRecord(verifiedUser, updates, { matchSession: true });

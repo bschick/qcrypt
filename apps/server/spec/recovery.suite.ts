@@ -405,6 +405,22 @@ export function recoverySuite(prf: boolean): void {
          expect(res.status).toBe(400);
       });
 
+      it('rejects a recovery key change carrying userCredEnc for a no-PRF account', async () => {
+         if (!user.prf) {
+            const newSecret = api.recoverySecret(getRandom(api.RECOVERYID_BYTES), user.userId);
+            const good = await recoveryKeyBody(user, newSecret);
+            const okRes = await putJson('/v1/recover3/key', good, { 'x-csrf-token': user.csrf }, user.cookie);
+            expect(okRes.status).toBe(200);
+            user.recoverySecret = newSecret;
+
+            const nextSecret = api.recoverySecret(getRandom(api.RECOVERYID_BYTES), user.userId);
+            const body = await recoveryKeyBody(user, nextSecret);
+            body.userCredEnc = await prfEncrypt(base64ToBytes(user.userCred), nextSecret.slice(0), user.userId);
+            const res = await putJson('/v1/recover3/key', body, { 'x-csrf-token': user.csrf }, user.cookie);
+            expect(res.status).toBe(400);
+         }
+      });
+
       // The body is otherwise complete so that only the absent proof is under test.
       it('rejects a recovery public key with no proof of its secret', async () => {
          const newSecret = api.recoverySecret(getRandom(api.RECOVERYID_BYTES), user.userId);

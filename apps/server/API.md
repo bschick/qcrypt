@@ -304,7 +304,7 @@ Sent to `PUT /v1/recover3/key` to replace the account's recovery key.
 - `timestamp` (string): Milliseconds since the epoch, as a decimal string, when the signature was made.
 - `nonce` (string): A caller-chosen single-use value.
 - `signature` (string): A [recovery proof](#proofs) in nonce form, over the authenticated `userId`, `timestamp`, and `nonce`, made with the new recovery secret.
-- `userCredEnc` (string): The user credential encrypted under the new recovery secret. Required for PRF accounts.
+- `userCredEnc` (string): The user credential encrypted under the new recovery secret. Required for PRF accounts, rejected otherwise.
 
 ## Response Data Models
 
