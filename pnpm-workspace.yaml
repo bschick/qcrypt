@@ -10,3 +10,7 @@ allowBuilds:
   msgpackr-extract: true
   nx: true
 
+overrides:
+  # See: https://github.com/zxcvbn-ts/zxcvbn/issues/364
+  '@zxcvbn-ts/core': 4.2.0
+
