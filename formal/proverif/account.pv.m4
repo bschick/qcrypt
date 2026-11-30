@@ -124,6 +124,9 @@ m4_changequote({{,}})m4_dnl
      malicious-existing-noprf  SCN_MALICIOUS EXISTING MAL_RECOVERY NOPRF
      malicious-existing-firstuse  SCN_MALICIOUS EXISTING FIRSTUSE MAL_RECOVERY
      malicious-existing-firstuse-nouicheck-login  SCN_MALICIOUS EXISTING FIRSTUSE MUT_NOUICHECK_LOGIN
+     malicious-nouicheck-session  SCN_MALICIOUS MUT_NOUICHECK_SESSION
+     malicious-link       SCN_MALICIOUS LINK
+     malicious-link-latepin  SCN_MALICIOUS LINK MUT_LATEPIN
    END VARIANTS}} *)
 
 (* NOBT turns off backtracking in trace reconstruction. Under the restrictions, a derivation can
@@ -159,10 +162,10 @@ free skJWT: key [private].
 (* ---------------------------------------------------------------------------------------- *)
 (* Wire constants *)
 
-const REGOPT, REGVER, AUTHOPT, AUTHVER, API, PKOPT, PKVER, OK: bitstring [data].
-const REPLACE, REC3, CONFIRM, RECVER: bitstring [data].
+const REGOPT, REGVER, AUTHOPT, AUTHVER, API, PKOPT, PKVER, SESSION, OK: bitstring [data].
+const REPLACE, REC3, CONFIRM, RECVER, RECLINK: bitstring [data].
 const GET, POST, PUT: bitstring [data].
-const PATH_API, PATH_PKOPT, PATH_PKVER, PATH_REPLACE, PATH_CONFIRM, PATH_REGVER, PATH_RECVER: bitstring [data].
+const PATH_API, PATH_PKOPT, PATH_PKVER, PATH_REPLACE, PATH_CONFIRM, PATH_REGVER, PATH_RECVER, PATH_SESSION: bitstring [data].
 const PREG, PADD, PAUTH, PCONFIRM, PRECOVER: bitstring [data].
 
 (* Replay-nonce namespaces: 'api' for authorized requests, 'words' for both recovery proofs *)
@@ -355,6 +358,10 @@ event AliceUc(bitstring, key).
 (* A passkey Alice created in a session or a recovery: the session's or the words' user id, and
    the passkey's user handle *)
 event PasskeyHandle(bitstring, bitstring).
+
+(* A passkey Alice's browser created: the browser, the user id in the passkey's handle, and the
+   u_c its handle tag was made from *)
+event HandleTagged(bitstring, bitstring, key).
 
 (* A browser session starts: browser, user id, the u_c it holds, the tag of the credential it
    started from (NOTAG for an untagged one, the browser's own tag at registration), and the
@@ -774,7 +781,8 @@ m4_ifdef({{MUT_NOREPLNONCE}}, {{
    event NonceStored(NWORDS, nR, st2);
 }})
 m4_ifdef({{NOPRF}}, {{
-   (* A no-PRF account ignores the cd_r in the body (server.ts:putRecover3Key) *)
+   (* A no-PRF account takes no cd_r (server.ts:putRecover3Key) *)
+   if cdr = EMPTY then
    insert recov(ui, pkR, EMPTY);
 }}, {{
    insert recov(ui, pkR, cdr);
@@ -1008,6 +1016,7 @@ HANDLEUSER(oui, ui)
    let credPk = wa_pk(credKey) in
    event AliceCredCreated(ui, credId, credPk);
    event PasskeyHandle(ui, hui);
+   event HandleTagged(bid, hui, uc);
    let htg = uctag(uc, hui) in
    insert passkeys(aid, hui, htg, credId, credKey);
    out(c, htg);
@@ -1114,22 +1123,36 @@ TAGCHECK({{HANDLE}}, tg, uctag(uc, ui))
       StartSession(aid, aid, sui, uc, spkId, ck, cs, kKS, nS, tg, sprf)
    ).
 
-(* The rest of a recovery, once the u_c from recover3 has passed the browser's pin checks under
-   the words' u_i: recover/confirm, the new passkey, and recover/verify *)
-let FinishRecovery(aid: bitstring, bid: bitstring, ui: bitstring, uc: key, sprf: bitstring, chC: bitstring,
-                   r2: bitstring, r3: bitstring, credKey: key, credId: bitstring, nS: bitstring, rc2: channel,
+(* _checkAccountPin at the top of _finishRecovery (authenticator.service.ts), once the
+   registration options for the new passkey have arrived and before the passkey is created: in
+   browser $1, under the flow's user id $2, the account-mode pin check for mode $3, then the
+   comparison with the pinned pk_U of u_c $4. It writes no pin; _loginUser does, after
+   recover/verify. CHECKPIN_REGISTERED is the same check on the browser that registered, when the
+   pin is the one registration wrote: its lookups are positive, as in LoginRegistered. Both sit in
+   FinishRecovery's callers, since only a caller knows which form applies. *)
+m4_define({{CHECKPIN}}, {{
+   get pins(=$1, =$2, =PRF1, ppk: bitstring) suchthat $3 = PRF0 in 0 else
+   get pins(=$1, =$2, pprf: bitstring, ppk: bitstring) suchthat ppk <> sig_pk(userCredKey($4)) in 0 else
+}})
+m4_define({{CHECKPIN_REGISTERED}}, {{
+   get pins(=$1, =$2, pprf: bitstring, ppk: bitstring) in
+   if pprf = PRF1 && $3 = PRF0 then 0 else
+   if ppk = sig_pk(userCredKey($4)) then
+}})
+
+(* The rest of a recovery, once the browser holds the registration options for the new passkey
+   and u_c has passed the pin checks under the flow's u_i: the new passkey and recover/verify
+   (authenticator.service.ts:_finishRecovery) *)
+let FinishRecovery(aid: bitstring, bid: bitstring, ui: bitstring, uc: key, sprf: bitstring, ch: bitstring,
+                   oui: bitstring, r3: bitstring, credKey: key, credId: bitstring, nS: bitstring,
                    rc3: channel, kKS: key, nS2: bitstring, wtg: bitstring) =
-   insert pins(bid, ui, sprf, sig_pk(userCredKey(uc)));
-   event ClientConfirm(ui, chC);
-   let cbd = (ui, chC) in
-   out(tls, ((CONFIRM, cbd, sig_sign(userCredKey(uc), mU(ui, POST, PATH_CONFIRM, chC, sha256(cbd)), SCP, r2)), rc2));
-   (* Registration options. The new passkey's handle carries the words' user id and the tag of
-      the u_c that passed the checks. *)
-   in(rc2, (ch: bitstring, oui: bitstring));
+   (* The new passkey's handle carries the flow's user id and the tag of the u_c that passed the
+      pin checks *)
 HANDLEUSER(oui, ui)
    let credPk = wa_pk(credKey) in
    event AliceCredCreated(ui, credId, credPk);
    event PasskeyHandle(ui, hui);
+   event HandleTagged(bid, hui, uc);
    let htg = uctag(uc, hui) in
    insert passkeys(aid, hui, htg, credId, credKey);
    out(c, htg);
@@ -1150,18 +1173,28 @@ m4_ifdef({{NOPRF}}, {{
       reconstruction. *)
    if sprf2 = PRF0 || sprf2 = PRF1 then
 UICHECK({{RECOVERVERIFY}}, ui, sui)
-   (* The account-mode pin check under the words' u_i (authenticator.service.ts:_finishRecovery),
-      then _loginUser, which pins under the reply's u_i (_loginUser and _pinAccount in the same
-      file). The pin under the words' u_i is the one inserted above, so its mode is compared
-      directly: ProVerif's negative lookup also allows a run where that entry is missing. *)
-   if sprf = PRF1 && sprf2 = PRF0 then 0 else
-   get pins(=bid, =ui, =PRF1, ppk2: bitstring) suchthat sprf2 = PRF0 in 0 else
+   (* The reply's mode must equal the mode the flow started in
+      (authenticator.service.ts:_finishRecovery). Then _loginUser's checks and pin
+      (authenticator.service.ts:_loginUser and _pinAccount): the account-mode pin check, the
+      userCred compare and the pin, under the reply's u_i, which the user-id check has made the
+      flow's. *)
+   if sprf <> sprf2 then 0 else
    get pins(=bid, =sui, =PRF1, ppk3: bitstring) suchthat sprf2 = PRF0 in 0 else
    get pins(=bid, =sui, pprf4: bitstring, ppk4: bitstring) suchthat ppk4 <> sig_pk(userCredKey(uc)) in 0 else
    insert pins(bid, sui, sprf2, sig_pk(userCredKey(uc)));
    event SessionUser(ui, sui);
    event ClientRecovered(bid, sui, uc);
    StartSession(aid, bid, sui, uc, credId, ck, cs, kKS, nS2, wtg, sprf2).
+
+(* recover/confirm, with a proof under sk_U of the u_c that passed the words' tag check
+   (authenticator.service.ts:recover3). Its reply holds the registration options for the new
+   passkey. *)
+m4_define({{CONFIRMRECOVERY}}, {{
+   event ClientConfirm(ui, chC);
+   let cbd = (ui, chC) in
+   out(tls, ((CONFIRM, cbd, sig_sign(userCredKey(uc), mU(ui, POST, PATH_CONFIRM, chC, sha256(cbd)), SCP, r2)), rc2));
+   in(rc2, (ch: bitstring, oui: bitstring));
+}})
 
 (* recover3, recover/confirm, then recover/verify with a new passkey
    (authenticator.service.ts:recover3), using any recovery words Alice has written down *)
@@ -1175,21 +1208,21 @@ let Recovery(aid: bitstring, bid: bitstring) =
    out(tls, ((REC3, ui, nR, sig_sign(recoveryKey(ur, ui), mR(ui, nR), SCR, r1)), rc1));
    in(rc1, (sprf: bitstring, chC: bitstring, sdata: bitstring));
    (* A PRF account sends cd_r, a no-PRF account sends u_c itself
-      (authenticator.service.ts:recover3). Then the words' tag check, and _pinAccount under the
-      words' u_i: the account-mode pin check, then the userCred compare. *)
+      (authenticator.service.ts:recover3). Then the words' tag check, recover/confirm, and
+      _finishRecovery's _checkAccountPin under the words' u_i. *)
    let uc = (if sprf = PRF1 then openAtRest(rsec(ur, ui), ui, sdata) else if sprf = PRF0 then bs2key(sdata)) in
 TAGCHECK({{WORDS}}, wtg, WORDSTAG(uc, ur, ui))
 m4_ifdef({{STOLENWORDS}}, {{   event RecoveryWords(bid, ur, uc);}})
-   get pins(=bid, =ui, =PRF1, ppk: bitstring) suchthat sprf = PRF0 in 0 else
-   get pins(=bid, =ui, pprf: bitstring, ppk: bitstring) suchthat ppk <> sig_pk(userCredKey(uc)) in 0 else
-   FinishRecovery(aid, bid, ui, uc, sprf, chC, r2, r3, credKey, credId, nS, rc2, rc3, kKS, nS2, wtg).
+CONFIRMRECOVERY
+CHECKPIN(bid, ui, sprf, uc)
+   FinishRecovery(aid, bid, ui, uc, sprf, ch, oui, r3, credKey, credId, nS, rc3, kKS, nS2, wtg).
 
 (* Recovery from the browser that registered, once registration has completed there. When
-   registration pinned the words' user id, the recover3 pin checks read that pin with a positive
-   lookup, as in LoginRegistered. Otherwise registration left this browser no pin for that user
-   id, and the checks are the code's negative lookups. The recover/verify checks are the code's
-   in both cases: u_c is fixed at recover3, so their "no entry" branch pins the u_c that passed
-   the recover3 check. *)
+   registration pinned the words' user id, _finishRecovery's pin checks read that pin with a
+   positive lookup, as in LoginRegistered. Otherwise registration left this browser no pin for
+   that user id, and the checks are the code's negative lookups. The recover/verify checks are
+   the code's in both cases: u_c is fixed at recover3, so their "no entry" branch pins the u_c
+   that passed the earlier checks. *)
 let RecoveryRegistered(aid: bitstring) =
    new nR: bitstring; new r1: bitstring; new r2: bitstring; new r3: bitstring;
    new credKey: key; new credId: bitstring; new nS: bitstring;
@@ -1201,21 +1234,73 @@ let RecoveryRegistered(aid: bitstring) =
    out(tls, ((REC3, ui, nR, sig_sign(recoveryKey(ur, ui), mR(ui, nR), SCR, r1)), rc1));
    in(rc1, (sprf: bitstring, chC: bitstring, sdata: bitstring));
    (* A PRF account sends cd_r, a no-PRF account sends u_c itself
-      (authenticator.service.ts:recover3). Then the words' tag check, and _pinAccount under the
-      words' u_i: the account-mode pin check, then the userCred compare. *)
+      (authenticator.service.ts:recover3). Then the words' tag check, recover/confirm, and
+      _finishRecovery's _checkAccountPin under the words' u_i. *)
    let uc = (if sprf = PRF1 then openAtRest(rsec(ur, ui), ui, sdata) else if sprf = PRF0 then bs2key(sdata)) in
 TAGCHECK({{WORDS}}, wtg, WORDSTAG(uc, ur, ui))
 m4_ifdef({{STOLENWORDS}}, {{   event RecoveryWords(aid, ur, uc);}})
+CONFIRMRECOVERY
    if rui = ui then (
-      get pins(=aid, =ui, pprf: bitstring, ppk: bitstring) in
-      if pprf = PRF1 && sprf = PRF0 then 0 else
-      if ppk = sig_pk(userCredKey(uc)) then
-      FinishRecovery(aid, aid, ui, uc, sprf, chC, r2, r3, credKey, credId, nS, rc2, rc3, kKS, nS2, wtg)
+CHECKPIN_REGISTERED(aid, ui, sprf, uc)
+      FinishRecovery(aid, aid, ui, uc, sprf, ch, oui, r3, credKey, credId, nS, rc3, kKS, nS2, wtg)
    ) else (
-      get pins(=aid, =ui, =PRF1, ppk: bitstring) suchthat sprf = PRF0 in 0 else
-      get pins(=aid, =ui, pprf: bitstring, ppk: bitstring) suchthat ppk <> sig_pk(userCredKey(uc)) in 0 else
-      FinishRecovery(aid, aid, ui, uc, sprf, chC, r2, r3, credKey, credId, nS, rc2, rc3, kKS, nS2, wtg)
+CHECKPIN(aid, ui, sprf, uc)
+      FinishRecovery(aid, aid, ui, uc, sprf, ch, oui, r3, credKey, credId, nS, rc3, kKS, nS2, wtg)
    ).
+
+m4_ifdef({{LINK}}, {{
+(* recover (authenticator.service.ts:recover), the legacy recovery link. The link carries a user
+   id and a u_c, and the browser takes both from it. The attacker sends Alice the link, so it
+   chooses both. POST /v1/recover sends them to the server, and the reply carries the
+   registration options and an account mode, which the browser reads as a boolean. An honest
+   server refuses the link for every account with recovery words, which is every account here,
+   so only a malicious server answers it. *)
+m4_define({{LINKSTART}}, {{
+   in(c, (ui: bitstring, ucb: bitstring));
+   let uc = bs2key(ucb) in
+   out(tls, ((RECLINK, ui, ucb), rc2));
+   in(rc2, (ch: bitstring, oui: bitstring, rprf: bitstring));
+   let sprf = (if rprf = PRF1 then PRF1 else PRF0) in
+}})
+
+(* MUT_LATEPIN leaves out _finishRecovery's _checkAccountPin before the passkey is created, so
+   the first pin checks come after recover/verify *)
+m4_ifdef({{MUT_LATEPIN}}, {{
+m4_define({{LINKPIN}}, {{
+   (* MUTATION: no pin checks before the passkey is created *)
+}})
+m4_define({{LINKPIN_REGISTERED}}, {{
+   (* MUTATION: no pin checks before the passkey is created *)
+}})
+}}, {{
+m4_define({{LINKPIN}}, {{CHECKPIN($1, $2, $3, $4)}})
+m4_define({{LINKPIN_REGISTERED}}, {{CHECKPIN_REGISTERED($1, $2, $3, $4)}})
+}})
+
+(* A recovery link opened in a browser with no pin *)
+let LinkRecovery(aid: bitstring, bid: bitstring) =
+   new r3: bitstring; new credKey: key; new credId: bitstring; new nS: bitstring;
+   new rc2: channel; new rc3: channel; new kKS: key; new nS2: bitstring;
+LINKSTART
+LINKPIN(bid, ui, sprf, uc)
+   FinishRecovery(aid, bid, ui, uc, sprf, ch, oui, r3, credKey, credId, nS, rc3, kKS, nS2, NOTAG).
+
+(* A recovery link opened in the browser that registered, once registration has completed there.
+   When the link carries the user id registration pinned, the pin checks read that pin with a
+   positive lookup, as in RecoveryRegistered. *)
+let LinkRecoveryRegistered(aid: bitstring) =
+   new r3: bitstring; new credKey: key; new credId: bitstring; new nS: bitstring;
+   new rc2: channel; new rc3: channel; new kKS: key; new nS2: bitstring;
+   get registered(=aid, regui: bitstring, rui: bitstring) in
+LINKSTART
+   if rui = ui then (
+LINKPIN_REGISTERED(aid, ui, sprf, uc)
+      FinishRecovery(aid, aid, ui, uc, sprf, ch, oui, r3, credKey, credId, nS, rc3, kKS, nS2, NOTAG)
+   ) else (
+LINKPIN(aid, ui, sprf, uc)
+      FinishRecovery(aid, aid, ui, uc, sprf, ch, oui, r3, credKey, credId, nS, rc3, kKS, nS2, NOTAG)
+   ).
+}})
 
 (* changeRecoveryWords and _putRecoveryKey in authenticator.service.ts. The words are shown, and
    so written down, even when the server does not confirm them. *)
@@ -1274,6 +1359,7 @@ m4_ifdef({{SCN_MALICIOUS}}, {{
    let credPk = wa_pk(credKey) in
    let rr = regr(credId, credPk, adata(RPID, UV1), cdj(WA_CREATE, ch, ORIGIN)) in
    event AliceCredCreated(ui, credId, credPk);
+   event HandleTagged(aid, ui, uc);
    insert passkeys(aid, ui, tg, credId, credKey);
    out(c, tg);
 m4_ifdef({{LEAK_WORDS}}, {{   out(c, ur); }})
@@ -1428,6 +1514,26 @@ TAGCHECK({{HANDLE}}, tg, uctag(uc, ui))
    StartSession(aid, bid, sui, uc, spkId, ck, cs, kKS, nS, tg, sprf).
 }})
 
+m4_ifdef({{SCN_MALICIOUS}}, {{
+(* Restoring a session after a page load, or adopting the session another tab started
+   (authenticator.service.ts:_restoreSession and _adoptPeerLogin): an authorized GET of
+   /v1/session for a session the browser holds. The browser stops unless the reply carries the
+   session's user id, then keeps the session under it with the reply's csrf token. The session
+   takes the reply's pkId without the code's comparison, as at sign-in, and the reply's account
+   mode is left out, since the model's session does not hold one. In the code, a session moved
+   to another user id or pkId also fails its next userCred read; the model's session holds u_c
+   itself, so a moved session keeps working. *)
+let RestoreSession(aid: bitstring) =
+   !new nP: bitstring; new r: bitstring; new rc: channel;
+   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring) in
+   event ClientSigned(ui, GET, PATH_SESSION, EMPTY, nP);
+   out(tls, ((SESSION, ck, cs, nP, mkProof(uc, ui, GET, PATH_SESSION, EMPTY, nP, r)), rc));
+   in(rc, (sui: bitstring, spkId: bitstring, scs: bitstring));
+UICHECK({{SESSION}}, ui, sui)
+   event SessionUser(ui, sui);
+   insert sessions(aid, bid, sui, uc, spkId, ck, scs).
+}})
+
 (* An unlocked device without the user: assertions without UV, and PRF output *)
 let DeviceAccess(aid: bitstring) =
    !get passkeys(=aid, ui: bitstring, tg: bitstring, credId: bitstring, credKey: key) in
@@ -1462,6 +1568,7 @@ m4_ifdef({{NOADDPASSKEY}}, {{}}, {{
     (* Sign-ins from browsers with no pin: a new device or profile, cleared storage, or the
        registering browser before registration completed *)
     | (!new bidF: bitstring; Login(aid, bidF))
+    | RestoreSession(aid)
 m4_ifdef({{EXISTING}}, {{
     | ReplaceWords(aid)
 }})
@@ -1473,6 +1580,12 @@ m4_ifdef({{MAL_RECOVERY}}, {{
        after losing every passkey *)
     | !RecoveryRegistered(aid)
     | (!new bidR: bitstring; Recovery(aid, bidR))
+}})
+m4_ifdef({{LINK}}, {{
+    (* Recovery links the attacker sends, opened in the registering browser and in a browser
+       with no pin *)
+    | !LinkRecoveryRegistered(aid)
+    | (!new bidL: bitstring; LinkRecovery(aid, bidL))
 }})
 }})
 
@@ -1776,6 +1889,25 @@ query u: bitstring, alice: sid; event(Reauthenticated(new aid[!1 = alice], u, ne
 query u: bitstring, alice: sid; event(Reauthenticated(new bidF[!1 = alice], u, new ucA[!1 = alice])).
 }})
 
+m4_ifdef({{LINK}}, {{
+(* A link for any other account makes a browser adopt that account's u_c, which the attacker
+   chose, so the LINK variants leave out A-E1, A-D1, A-S3 and A-S4 and check these instead. *)
+
+(* A-P1: the browser that registered never creates a passkey for Alice's account, the user id
+   its registration pinned, with a handle tagged from a u_c the server knows. A recovery link
+   hands the browser a u_c, which _finishRecovery checks against the pin before the passkey is
+   created. *)
+query alice: sid, ui: bitstring, x: key;
+   event(HandleTagged(new aid[!1 = alice], ui, x)) && event(Registered(new aid[!1 = alice], ui, ui)) && attacker(x).
+
+(* The accepted residual: a browser with no pin has nothing to check a link's u_c against, and
+   adopts it *)
+query u: bitstring, x: key; event(SessionStarted(new bidL, u, x)) && attacker(x).
+
+(* Reachability: the registering browser completes a recovery from a link, for an account it
+   holds no pin for, ending with the link's u_c *)
+query u: bitstring, x: key; event(ClientRecovered(new aid, u, x)) && attacker(x).
+}}, {{
 m4_ifdef({{EXISTING}}, {{
 (* A-E1 for an account that existed before the release. A credential tagged with Alice's own u_c,
    written while the server was honest, never lets a browser adopt a u_c the server knows. An
@@ -1866,6 +1998,7 @@ query b: bitstring, x: key, u: bitstring, t: bitstring, m: bitstring;
 (* The accepted residual: a recovery with the stolen set itself adopts a u_c the server chose *)
 query b: bitstring, x: key, u: bitstring, t: bitstring, m: bitstring;
    event(RecoveryWords(b, new urS, x)) && event(Adopted(b, u, x, t, m)) && attacker(x).
+}})
 }})
 }})
 }})
@@ -2309,7 +2442,7 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_3],v_4),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_3],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_3],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_3,!1 = v_4],u,x)) && attacker(x)) is true.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_4,ui_4))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_5,ui_5))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_3,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_3),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
@@ -2322,12 +2455,12 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_8],v_9),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_8],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_8],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_8,!1 = v_9],u,x)) && attacker(x)) is true.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT not (event(SessionStarted(bidR[!2 = v_8,!1 = v_9],user,userCred)) && attacker(userCred)) is true.
 RESULT not (event(ClientRecovered(aid[!1 = v_8],user,userCred)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_6,ui_6)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientRecovered(bidR[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_8),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
@@ -2766,7 +2899,7 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_3],v_4),PRF0)) is false.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_3],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_3],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_3,!1 = v_4],u,x)) && attacker(x)) is false.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_4,ui_4))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_5,ui_5))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_3,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_3),m)) ==> x = y is false.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
@@ -2785,12 +2918,12 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_8],v_9),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_8],s),PRF0)) is false.
 RESULT not (event(SessionStarted(aid[!1 = v_8],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_8,!1 = v_9],u,x)) && attacker(x)) is false.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT not (event(SessionStarted(bidR[!2 = v_8,!1 = v_9],user,userCred)) && attacker(userCred)) is false.
 RESULT not (event(ClientRecovered(aid[!1 = v_8],user,userCred)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_6,ui_6)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientRecovered(bidR[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_8),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
@@ -2803,12 +2936,12 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_8],v_9),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_8],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_8],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_8,!1 = v_9],u,x)) && attacker(x)) is true.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT not (event(SessionStarted(bidR[!2 = v_8,!1 = v_9],user,userCred)) && attacker(userCred)) is true.
 RESULT not (event(ClientRecovered(aid[!1 = v_8],user,userCred)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_6,ui_6)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientRecovered(bidR[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_8),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
@@ -2821,7 +2954,7 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_3],v_4),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_3],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_3],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_3,!1 = v_4],u,x)) && attacker(x)) is true.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_3,ui_3))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_4,ui_4))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_3,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_3),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
@@ -2834,7 +2967,7 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_3],v_4),PRF0)) is false.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_3],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_3],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_3,!1 = v_4],u,x)) && attacker(x)) is false.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_3,ui_3))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_4,ui_4))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_3,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(ucA[!1 = v_3],v_4),m)) ==> x = ucA[!1 = v_5] is false.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
@@ -2847,12 +2980,12 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_8],v_9),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_8],s),PRF0)) is false.
 RESULT not (event(SessionStarted(aid[!1 = v_8],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_8,!1 = v_9],u,x)) && attacker(x)) is false.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT not (event(SessionStarted(bidR[!2 = v_8,!1 = v_9],user,userCred)) && attacker(userCred)) is false.
 RESULT not (event(ClientRecovered(aid[!1 = v_8],user,userCred)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_6,ui_6)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientRecovered(bidR[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT not (event(RecoveryWords(b,ur[!1 = v_8],x)) && event(Adopted(b,u,x,t,m)) && attacker(x)) is true.
 RESULT not (event(RecoveryWords(b,urS[!1 = v_8],x)) && event(Adopted(b,u,x,t,m)) && attacker(x)) is false.
@@ -2867,12 +3000,12 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_8],v_9),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_8],s),PRF0)) is false.
 RESULT not (event(SessionStarted(aid[!1 = v_8],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_8,!1 = v_9],u,x)) && attacker(x)) is false.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT not (event(SessionStarted(bidR[!2 = v_8,!1 = v_9],user,userCred)) && attacker(userCred)) is false.
 RESULT not (event(ClientRecovered(aid[!1 = v_8],user,userCred)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_6,ui_6)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientRecovered(bidR[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT not (event(RecoveryWords(b,ur[!1 = v_8],x)) && event(Adopted(b,u,x,t,m)) && attacker(x)) is false.
 RESULT not (event(RecoveryWords(b,urS[!1 = v_8],x)) && event(Adopted(b,u,x,t,m)) && attacker(x)) is false.
@@ -2887,7 +3020,7 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_3],v_4),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_3],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_3],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_3,!1 = v_4],u,x)) && attacker(x)) is true.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_4,ui_4))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_5,ui_5))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_3,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_3),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
@@ -2900,12 +3033,12 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_8],v_9),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_8],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_8],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_8,!1 = v_9],u,x)) && attacker(x)) is true.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT not (event(SessionStarted(bidR[!2 = v_8,!1 = v_9],user,userCred)) && attacker(userCred)) is true.
 RESULT not (event(ClientRecovered(aid[!1 = v_8],user,userCred)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_6,ui_6)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientRecovered(bidR[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_8),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is false.
@@ -2918,12 +3051,12 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_8],v_9),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_8],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_8],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_8,!1 = v_9],u,x)) && attacker(x)) is true.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT not (event(SessionStarted(bidR[!2 = v_8,!1 = v_9],user,userCred)) && attacker(userCred)) is true.
 RESULT not (event(ClientRecovered(aid[!1 = v_8],user,userCred)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_6,ui_6)) && attacker(userCred)) is true.
-RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_6,ui_6))) is false.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
 RESULT not event(ClientRecovered(bidR[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_8),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is false.
@@ -2940,7 +3073,7 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_4],v_5),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_4],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_4],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_4,!1 = v_5],u,x)) && attacker(x)) is true.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_8,ui_8))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_4,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_4),m_2)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
@@ -2957,7 +3090,7 @@ RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_4],v_5),PRF0)) is true.
 RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_4],s),PRF0)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_4],u,x)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(bidF[!2 = v_4,!1 = v_5],u,x)) && attacker(x)) is true.
-RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_8,ui_8))) is false.
 RESULT not event(ClientSignedIn(bidF[!2 = v_4,!1 = alice],user,ucA[!1 = alice])) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_4),m_2)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is false.
@@ -3036,5 +3169,39 @@ RESULT not (event(Adopted(b,u,x,rctag(y,s),m_2)) && attacker(x)) is true.
 RESULT not (event(SessionStarted(aid[!1 = v_3],u,x)) && attacker(x)) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_3),m_2)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is false.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_nouicheck_session}}, {{(* EXPECTPV
+RESULT not attacker(ucA[!1 = v_3]) is true.
+RESULT not (event(Adopted(b,u,x,t,m)) && attacker(x)) is true.
+RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_3],v_4),PRF0)) is true.
+RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_3],s),PRF0)) is true.
+RESULT not (event(SessionStarted(aid[!1 = v_3],u,x)) && attacker(x)) is true.
+RESULT not (event(SessionStarted(bidF[!2 = v_3,!1 = v_4],u,x)) && attacker(x)) is true.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_5,ui_5))) is false.
+RESULT not event(ClientSignedIn(bidF[!2 = v_3,!1 = alice],user,ucA[!1 = alice])) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_3),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is false.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_link}}, {{(* EXPECTPV
+RESULT not attacker(ucA[!1 = v_6]) is true.
+RESULT not (event(HandleTagged(aid[!1 = alice],ui_7,x)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(x)) is true.
+RESULT not (event(SessionStarted(bidL[!2 = v_6,!1 = v_7],u,x)) && attacker(x)) is false.
+RESULT not (event(ClientRecovered(aid[!1 = v_6],u,x)) && attacker(x)) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_6),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_link_latepin}}, {{(* EXPECTPV
+RESULT not attacker(ucA[!1 = v_6]) is true.
+RESULT not (event(HandleTagged(aid[!1 = alice],ui_7,x)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(x)) is false.
+RESULT not (event(SessionStarted(bidL[!2 = v_6,!1 = v_7],u,x)) && attacker(x)) is false.
+RESULT not (event(ClientRecovered(aid[!1 = v_6],u,x)) && attacker(x)) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_6),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
 RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
 END *)}})

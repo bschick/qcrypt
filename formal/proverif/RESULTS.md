@@ -366,7 +366,8 @@ checks").
 
 The variants:
 - **`malicious`:** a new PRF account, whose passkeys and words carry tags. Alice registers, signs
-  in on the registering browser and on a browser with no pin, and adds passkeys.
+  in on the registering browser and on a browser with no pin, restores sessions, and adds
+  passkeys. Every malicious-server variant restores sessions.
 - **`malicious-recovery`** (`MAL_RECOVERY`) adds recovery on both browsers. The model gives Alice
   her words only once registration completes, since the app shows them only in a signed-in
   session.
@@ -382,6 +383,10 @@ The variants:
   stolen, one the server holds no cd_r for.
 - **`malicious-noadd`** (`NOADDPASSKEY`) leaves out adding passkeys. It is the baseline for
   `malicious-noadd-shorthandletag`, below.
+- **`malicious-link`** (`LINK`) adds legacy recovery links, opened in the registering browser and
+  in a browser with no pin. The attacker sends each link, so it chooses the link's user id and
+  u_c. Alice's own links are left out: opening one sends her u_c to the server, so against a
+  malicious server it breaks A-S2 by design.
 
 In every variant the attacker receives each passkey's user credential tag when the passkey is
 created, so every result holds with that tag public.
@@ -396,7 +401,8 @@ created, so every result holds with that tag public.
 | A-S3R, A-S4R | The same two, by recovery | **true** in `malicious-recovery`, where A-S3R is also checked for a registration whose reply named Alice's user id |
 | A-T1 | A session started from a passkey holds the u_c its user credential tag was made from | **true** in every variant, including no-PRF mode |
 | A-W1 | After the attacker steals a superseded word set, a recovery with Alice's registration words never adopts a u_c the server knows | **true** in `malicious-recovery-stolenwords` |
-| A-U1 | A browser accepts a server reply only with the user id it already holds for the flow | **true** in every variant |
+| A-U1 | A browser accepts a server reply only with the user id it already holds for the flow, including the reply to a session restore | **true** in every variant |
+| A-P1 | The browser that registered never creates a passkey for Alice's account, the user id its registration pinned, with a handle tagged from a u_c the server knows | **true** in `malicious-link` |
 | — | A passkey Alice creates carries the user id of the session she added it in, or of her words | **true** in every variant |
 | — | In no-PRF mode, the u_c Alice's browser holds stays secret from the server | attack, by design |
 
@@ -420,6 +426,14 @@ from that set's tag, in either mode, since the set's recovery secret also lets t
 cd_r. The recovered session then tags a new passkey from the forged u_c, so a later sign-in on a new
 browser accepts it too (A-S4). This is the accepted residual.
 
+**Recovery links.** A link carries a u_c and no tag, so the browser's pin is the only check on it.
+In `malicious-link` the registering browser compares a link's u_c with its pin before it creates the
+new passkey, and never tags a passkey for Alice's account from the attacker's u_c (A-P1). A link
+for any other account makes the browser adopt the u_c the attacker put in it, which is why the
+`LINK` variants leave out A-E1, A-D1, A-S3 and A-S4. A browser with no pin has nothing to compare a
+link's u_c with: it creates a passkey tagged from that u_c and signs in with it. This is the
+accepted residual, the same trust on first use as an untagged credential on such a browser.
+
 **Mutations.** Each removes or weakens one of the browser's checks:
 
 | Variant | Check removed | Result |
@@ -435,6 +449,8 @@ browser accepts it too (A-S4). This is the accepted residual.
 | `malicious-recovery-nouicheck-reg` | the registration user-id check | A-U1 **attack**: registration pins and signs in under the user id the reply carries. A-S3R holds, because the words' tag protects a later recover3 |
 | `malicious-recovery-nouicheck-recoververify` | the recover/verify user-id check | A-U1 **attack**: recovery ends on another user id, with Alice's own u_c |
 | `malicious-twoaccounts-nouicheck-reauth` | the reauthentication user-id check | A-U1 **attack**: a reauthentication moves the session to Alice's other account |
+| `malicious-nouicheck-session` | the session-restore user-id check | A-U1 **attack**: a browser signs in to Alice's account, and the reply to its session restore moves the session to another user id, still holding her u_c. In the code that session also fails its next userCred read, since the browser's copy of u_c is bound to the original user id and pkId |
+| `malicious-link-latepin` | the pin checks before a recovery creates its passkey | A-P1 **attack**: the registering browser opens a link carrying Alice's user id and the attacker's u_c, and creates a passkey for her account tagged from that u_c before any pin check |
 | `malicious-recovery-stolenwords-unsaltedwordstag` | the recovery tag's salt: the tag comes from u_c alone | A-W1 **attack**: the tag read from the stolen set is also the registration words' tag, and a recovery with those words accepts a u_c forged from it |
 | `malicious-noadd-shorthandletag` | the user credential tag's length: it can be matched once known | A-E1, A-D1, A-S4 and A-T1 **attack**: a sign-in on a browser with no pin accepts "no-PRF" with a u_c forged from the tag registration published. The registering browser holds through its pin, and `malicious-noadd` holds throughout |
 
@@ -453,16 +469,20 @@ run that ends holding the server's u_c does not satisfy it:
 - in `malicious-existing`, a phase-0 sign-in with the untagged passkey, and in phase 1 a sign-in
   with a tagged passkey, recoveries on a browser with no pin with tagged and with untagged words,
   and a recovery on the registering browser. The tagged-words recovery needs `PRECISE` to be
-  found.
+  found;
+- in `malicious-link`, a link recovery on the registering browser for an account it holds no pin
+  for. This one ends with the link's u_c, which the attacker chose, since Alice's own links are
+  not modeled. It shows that path runs, so A-P1 does not hold only because the link flow never
+  reaches the passkey.
 
-**Modeling note: the registering browser.** It signs in through `LoginRegistered` and recovers
-through `RecoveryRegistered`. Two choices there make A-S3R provable for a registration that
-pinned Alice's user id:
+**Modeling note: the registering browser.** It signs in through `LoginRegistered`, recovers
+through `RecoveryRegistered`, and opens links through `LinkRecoveryRegistered`. Two choices there
+make A-S3R and A-P1 provable for a registration that pinned Alice's user id:
 - **Positive pin lookups under the user id registration pinned:** at sign-in when the server
-  names that account, and at recover3 when it is the words' user id. ProVerif treats the "no
-  entry" branch of a table lookup as always possible. Through that branch, a sign-in with the
-  code's negative form could pin a u_c the server chose under that user id, and recovery would
-  then read that pin. The positive form drops no run of the code, because that pin exists from
+  names that account, and at a recovery's pin step, before the new passkey, when it is the words'
+  or the link's user id. ProVerif treats the "no entry" branch of a table lookup as always
+  possible. Through that branch, a sign-in with the code's negative form could pin a u_c the
+  server chose under that user id, and recovery would then read that pin. The positive form drops no run of the code, because that pin exists from
   registration on. Under any other user id, the checks keep the code's negative form.
 - **`[precise]` on both registration inputs:** the options and the reg/verify reply. Without
   it, ProVerif combines two registrations of one browser, under different user ids, into one
@@ -470,7 +490,8 @@ pinned Alice's user id:
   message per run.
 
 Whether A-S3R needs each of the four (either positive lookup, either `[precise]`) with tagged
-words is not checked.
+words is not checked. A-P1 does need its positive lookup: with the code's negative form in the
+link recovery on the registering browser, it ends in "cannot be proved".
 
 ### Results that rest on restrictions
 

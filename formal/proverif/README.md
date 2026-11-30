@@ -34,7 +34,7 @@ Run it after any change to the protocol code, the tex, or a model.
 |---|---|
 | `lib/qcrypt.pvl` | Primitives shared by every model |
 | `cipher.pv.m4` | The V8 message format: block 0, block N, loops, hint, the V7 decode path, and u_c at rest |
-| `account.pv.m4` | Registration, sign-in, authorized requests, passkeys, recovery words, recovery; honest and malicious server |
+| `account.pv.m4` | Registration, sign-in, authorized requests, session restore, passkeys, recovery words, recovery and recovery links; honest and malicious server |
 | `run.mjs` | Builds each variant with `m4 -P` and checks its results |
 | `traces.mjs` | Lists every trace in the saved output, query by query, for review |
 | `RESULTS.md` | Each variant's results, and what each attack and reachability trace shows |
@@ -47,7 +47,7 @@ flags. The main flag groups are:
 - The rest set options, described where they are used, here or in `RESULTS.md`: `NOPRF`,
   `DUALMODE`, `STRIPLOGIN`, `STORE`, `RCV`, `UNIQUSER`, `NOBT`, `PRECISE`, `KEY_UI`, `REACH_ONLY`,
   `MAL_RECOVERY`, `USE_V7`, `GENERIC_API`, `LOG_NOREGVER`, `EXISTING`, `FIRSTUSE`, `TWOACCOUNTS`,
-  `REAUTH`, `STOLENWORDS` and `NOADDPASSKEY`.
+  `REAUTH`, `STOLENWORDS`, `NOADDPASSKEY` and `LINK`.
 
 The expected results for each variant sit at the end of the template in ProVerif's own
 `EXPECTPV … END` comment format, so each generated `.pv` file is self-checking.
@@ -235,9 +235,11 @@ encoding:
   constants;
 - WebAuthn sign counters, which the server ignores;
 - WebAuthn signals, which only ask a passkey manager to hide or rename passkeys;
-- the legacy `/v1/recover` path, and the endpoints outside registration, sign-in, authorized
-  requests, adding passkeys, replacing words and recovery: session and user reads, passkey and
-  user updates, passkey deletion, invitables and the internal routes.
+- an honest server answering the legacy recovery link (`/v1/recover`), which it refuses for every
+  account with recovery words, and so for every modeled account;
+- the endpoints outside registration, sign-in, authorized requests, session restore, adding
+  passkeys, replacing words and recovery: user reads, passkey and user updates, passkey deletion,
+  invitables and the internal routes.
 
 ## Message format model (`cipher.pv.m4`)
 
@@ -257,8 +259,12 @@ it Alice's secrets.
 **Scenarios:**
 - **`SCN_LOGIN`:** registration, sign-in, authorized requests, and adding passkeys.
 - **`SCN_RECOVERY`:** registration, replacing recovery words, and recovery.
-- **`SCN_MALICIOUS`:** registration, sign-in and adding passkeys against a malicious server.
-  `MAL_RECOVERY` adds recovery, both from the registering browser and from a browser with no pin.
+- **`SCN_MALICIOUS`:** registration, sign-in, session restore and adding passkeys against a
+  malicious server. Session restore stands for both ways the browser reads a session it already
+  holds back from the server: after a page load, and when it adopts the session another tab
+  started. `MAL_RECOVERY` adds recovery, both from the registering browser and from a browser with
+  no pin. `LINK` adds legacy recovery links that the attacker sends, opened in the registering
+  browser and in a browser with no pin.
   `TWOACCOUNTS` adds a second account on the same browser, and `REAUTH` reauthentication.
   `EXISTING` starts from an account registered before tagging, with an untagged passkey and
   24-word set: the server is honest in phase 0 and the attacker takes it over in phase 1, or with
@@ -272,14 +278,16 @@ tag in her passkey's user handle, or the recovery tag in her word set. Every ses
 tags, from the u_c it holds, into each passkey and word set it creates. The user credential tag is
 long enough to be safe when public, and the model gives every one to the attacker; the recovery
 tag is short and stays secret while its word set does. A credential without a tag falls back to the
-browser's pin, or to trust on first use when there is none. A failed check stops the flow.
+browser's pin, or to trust on first use when there is none. A recovery checks its u_c against the
+pin before it creates the new passkey, which matters for a recovery link: a link carries a u_c and
+no tag. A failed check stops the flow.
 
 **Account modes.** Accounts are in PRF mode unless `NOPRF` is set. With `NOPRF`, Alice's
 authenticator has no PRF and the server takes the code's no-PRF branches:
 - the browser creates u_c and sends it in reg/verify, and the server keeps it under a main and a
   backup KMS key;
 - sign-in, recover3 and recover/verify return u_c in plaintext;
-- passkeys/verify and recover/verify refuse a cd_p, and replace words ignores a cd_r.
+- passkeys/verify and recover/verify refuse a cd_p, and replace words refuses a cd_r.
 
 Each variant's server serves one mode, for every account. An account's mode never changes, and
 the server never decrypts a ciphertext a client supplied, so the attacker gains nothing from
@@ -391,6 +399,7 @@ what each trace shows. The headline properties, for PRF accounts:
 | A-N1 | A logged request of Alice's is never accepted again | a request log | — |
 | A-S2, A-E1 | A malicious server never learns Alice's PRF u_c, and every u_c her browsers adopt stays secret from it | a malicious server, for new accounts | a malicious server, for an existing account's untagged credentials (A-E1) |
 | A-D1, A-S3, A-S4, A-S3R, A-S4R, A-T1, A-U1 | The browser's pin, tag and user-id checks keep it on Alice's account and her u_c | a malicious server | — |
+| A-P1 | The browser that registered, which holds Alice's pin, never creates a passkey for her account tagged from a u_c the server knows | a malicious server sending recovery links | a browser with no pin, which takes a link's u_c as given (the accepted residual) |
 | A-W1 | A recovery with a word set the attacker has not stolen never adopts a u_c the server knows | a malicious server holding one of Alice's superseded word sets | a recovery with that stolen set itself (the accepted residual) |
 | A-S5 | Messages Alice encrypts stay secret from a malicious server, even one that learns her password | for new accounts, by A-E1 and C-S1 together (two separate models) | — |
 
