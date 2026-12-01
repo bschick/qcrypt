@@ -264,6 +264,9 @@ export class AuthenticatorService {
       const raw = localStorage.getItem(`${userId}${ACCOUNTPIN_KEY}`);
       if (raw) {
          pin = JSON.parse(raw) as AccountPin;
+         if (!pin || typeof pin.prf !== 'boolean' || typeof pin.userCredPubKey !== 'string') {
+            throw new Error(`invalid account pin for ${userId}`);
+         }
          if (pin.prf && !prf) {
             this._halt(`prf downgrade for ${userId}`);
          }
@@ -414,6 +417,13 @@ export class AuthenticatorService {
       if (!serverLoginUserInfo?.verified) {
          console.error('restore aborted: getSession returned unverified');
          return;
+      }
+
+      // The GET session call above may return a different pkId if another login occurred.
+      // Accordingly, we end the session rather call _loginRestore which would report a problem via halt
+      if (serverLoginUserInfo.userId === session.userId && serverLoginUserInfo.pkId !== session.pkId) {
+         this.logout(false);
+         throw new Error(`passkey id mismatch for ${session.pkId}`);
       }
 
       this._loginRestore(serverLoginUserInfo, session.userCredEnc, session.userCredExpiry, session.version!, {
@@ -830,8 +840,15 @@ export class AuthenticatorService {
          },
          undefined,
       );
-      if (!serverLoginUserInfo?.verified) {
+      if (!this.hasSession()) {
+         // This tab could have signed out while the GET session call above was in flight
+         throw new Error('signed out during peer adoption');
+      } else if (!serverLoginUserInfo?.verified) {
          this.logout(false);
+      } else if (serverLoginUserInfo.userId === userId && serverLoginUserInfo.pkId !== msg.pkId) {
+         // The GET session call above may return a different pkId if another login occurred.
+         // Throw to report the mismatch and abort the peer adoption
+         throw new Error(`passkey id mismatch for ${msg.pkId}`);
       } else {
          this._loginRestore(serverLoginUserInfo, msg.userCredEnc, msg.userCredExpiry, msg.version, {
             userId,
@@ -1368,16 +1385,18 @@ export class AuthenticatorService {
       }
    }
 
-   async recover(userId: string, userCred: string): Promise<VerifiedUserInfo> {
-      if (!userId || !userCred) {
+   async recover(linkUserId: string, userCred: string): Promise<VerifiedUserInfo> {
+      if (!linkUserId || !userCred) {
          throw new Error('missing userid or usercred');
       }
+      // Several base64 encodings decode to the same user id. The pin is keyed by the canonical one.
+      const userId = bytesToBase64(base64ToBytes(linkUserId, cc.USERID_BYTES, 'user id'));
       const userCredBytes = base64ToBytes(userCred, cc.USERCRED_BYTES, 'user credential');
 
       try {
          await this._pendingLogout;
          const recoverRequest: api.RecoverRequest = { userId, userCred };
-         const recoverResp = await plainFetch<api.RecoverInfoResponse>({
+         const regOptions = await plainFetch<api.RegOptionsResponse>({
             method: 'POST',
             resource: 'recover',
             bodyJSON: JSON.stringify(recoverRequest),
@@ -1386,7 +1405,8 @@ export class AuthenticatorService {
          // server ends the session, so drop local session state to match
          this.clearSession(true);
 
-         return await this._finishRecovery(recoverResp, userId, !!recoverResp.prf, userCredBytes);
+         // Only no-PRF accounts can recover with a link
+         return await this._finishRecovery(regOptions, userId, false, userCredBytes);
       } finally {
          userCredBytes.fill(0);
       }
@@ -1593,7 +1613,9 @@ export class AuthenticatorService {
          { userId: this.userId, userCred: await this.getUserCred(), challenge: body.challenge },
          this._csrf(),
       );
-      this._requireVerified(serverLoginUserInfo);
+      if (!serverLoginUserInfo) {
+         throw new Error('add passkey failed');
+      }
       const userInfo = this._updateLoggedInUser(serverLoginUserInfo);
       await this._signalAcceptedCredentials(userInfo.authenticators);
       this._broadcastSvc.sendUserInfoChanged({ pkId: userInfo.pkId });
@@ -1683,7 +1705,7 @@ export class AuthenticatorService {
 
    private _requireVerified(
       serverLoginUserInfo: api.LoginUserInfoResponse,
-      expected?: Pick<VerifiedUserInfo, 'userId' | 'pkId'>,
+      expected: Pick<VerifiedUserInfo, 'userId' | 'pkId'>,
    ): asserts serverLoginUserInfo is Extract<api.LoginUserInfoResponse, { verified: true }> & { pkId: string } {
       if (!serverLoginUserInfo) {
          throw new Error('registration failed');
@@ -1691,16 +1713,11 @@ export class AuthenticatorService {
       if (!serverLoginUserInfo.verified) {
          throw new Error('unverified user');
       }
-      if (!serverLoginUserInfo.pkId) {
-         throw new Error('missing passkey id');
+      if (serverLoginUserInfo.userId !== expected.userId) {
+         this._halt(`user id mismatch for ${expected.userId}`);
       }
-      if (expected) {
-         if (serverLoginUserInfo.userId !== expected.userId) {
-            this._halt(`user id mismatch for ${expected.userId}`);
-         }
-         if (serverLoginUserInfo.pkId !== expected.pkId) {
-            this._halt(`passkey id mismatch for ${expected.pkId}`);
-         }
+      if (serverLoginUserInfo.pkId !== expected.pkId) {
+         this._halt(`passkey id mismatch for ${expected.pkId}`);
       }
    }
 }

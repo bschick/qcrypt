@@ -126,7 +126,9 @@ m4_changequote({{,}})m4_dnl
      malicious-existing-firstuse-nouicheck-login  SCN_MALICIOUS EXISTING FIRSTUSE MUT_NOUICHECK_LOGIN
      malicious-nouicheck-session  SCN_MALICIOUS MUT_NOUICHECK_SESSION
      malicious-link       SCN_MALICIOUS LINK
+     malicious-link-recovery  SCN_MALICIOUS LINK MAL_RECOVERY
      malicious-link-latepin  SCN_MALICIOUS LINK MUT_LATEPIN
+     malicious-recovery-nomodecheck  SCN_MALICIOUS MAL_RECOVERY MUT_NOMODECHECK
    END VARIANTS}} *)
 
 (* NOBT turns off backtracking in trace reconstruction. Under the restrictions, a derivation can
@@ -1178,7 +1180,11 @@ UICHECK({{RECOVERVERIFY}}, ui, sui)
       (authenticator.service.ts:_loginUser and _pinAccount): the account-mode pin check, the
       userCred compare and the pin, under the reply's u_i, which the user-id check has made the
       flow's. *)
+m4_ifdef({{MUT_NOMODECHECK}}, {{
+   (* MUTATION: the reply's mode is not compared with the mode the flow started in *)
+}}, {{
    if sprf <> sprf2 then 0 else
+}})
    get pins(=bid, =sui, =PRF1, ppk3: bitstring) suchthat sprf2 = PRF0 in 0 else
    get pins(=bid, =sui, pprf4: bitstring, ppk4: bitstring) suchthat ppk4 <> sig_pk(userCredKey(uc)) in 0 else
    insert pins(bid, sui, sprf2, sig_pk(userCredKey(uc)));
@@ -1252,15 +1258,15 @@ m4_ifdef({{LINK}}, {{
 (* recover (authenticator.service.ts:recover), the legacy recovery link. The link carries a user
    id and a u_c, and the browser takes both from it. The attacker sends Alice the link, so it
    chooses both. POST /v1/recover sends them to the server, and the reply carries the
-   registration options and an account mode, which the browser reads as a boolean. An honest
-   server refuses the link for every account with recovery words, which is every account here,
-   so only a malicious server answers it. *)
+   registration options. Only no-PRF accounts can recover with a link, so the browser runs the
+   flow in no-PRF mode. An honest server refuses the link for every account with recovery
+   words, which is every account here, so only a malicious server answers it. *)
 m4_define({{LINKSTART}}, {{
    in(c, (ui: bitstring, ucb: bitstring));
    let uc = bs2key(ucb) in
    out(tls, ((RECLINK, ui, ucb), rc2));
-   in(rc2, (ch: bitstring, oui: bitstring, rprf: bitstring));
-   let sprf = (if rprf = PRF1 then PRF1 else PRF0) in
+   in(rc2, (ch: bitstring, oui: bitstring));
+   let sprf = PRF0 in
 }})
 
 (* MUT_LATEPIN leaves out _finishRecovery's _checkAccountPin before the passkey is created, so
@@ -1485,8 +1491,10 @@ let SecondAccount(aid: bitstring) =
 
 m4_ifdef({{REAUTH}}, {{
 (* reauthenticate (authenticator.service.ts:reauthenticate): a browser with a session signs in
-   again, as it does before operations such as replacing the recovery words. The reply's user id
-   must be the passkey handle's and the session's. *)
+   again, as it does before operations such as replacing the recovery words. The code halts
+   unless the passkey handle's user id is the session's, then requires the reply's user id to be
+   the handle's. The model checks the reply's user id against the handle's and then against the
+   session's, which accepts the same runs. *)
 event Reauthenticated(bitstring, bitstring, key).
 
 let Reauth(aid: bitstring) =
@@ -1890,8 +1898,11 @@ query u: bitstring, alice: sid; event(Reauthenticated(new bidF[!1 = alice], u, n
 }})
 
 m4_ifdef({{LINK}}, {{
-(* A link for any other account makes a browser adopt that account's u_c, which the attacker
-   chose, so the LINK variants leave out A-E1, A-D1, A-S3 and A-S4 and check these instead. *)
+(* A link for any other account makes a browser adopt the u_c the attacker put in it, so the
+   LINK variants check A-E1 only for credentials tagged from Alice's u_c, and A-S3 only for the
+   user id registration pinned. A link opened in a browser with no pin also leaves a passkey
+   tagged from the link's u_c, which a sign-in on another browser with no pin accepts, so A-S4
+   is left out. *)
 
 (* A-P1: the browser that registered never creates a passkey for Alice's account, the user id
    its registration pinned, with a handle tagged from a u_c the server knows. A recovery link
@@ -1899,6 +1910,41 @@ m4_ifdef({{LINK}}, {{
    created. *)
 query alice: sid, ui: bitstring, x: key;
    event(HandleTagged(new aid[!1 = alice], ui, x)) && event(Registered(new aid[!1 = alice], ui, ui)) && attacker(x).
+
+(* A-S3 for the pinned account: the browser that registered never starts a session under the
+   user id its registration pinned with a u_c the server knows. This also covers a sign-in
+   there with a passkey that a link created in another browser. *)
+query alice: sid, ui: bitstring, x: key;
+   event(SessionStarted(new aid[!1 = alice], ui, x)) && event(Registered(new aid[!1 = alice], ui, ui)) && attacker(x).
+
+(* A-D1 and A-E1 for credentials tagged from Alice's own u_c. A link carries no such tag and
+   cannot make one, so on any browser such a credential still yields only her u_c, in PRF mode. *)
+query b: bitstring, u: bitstring, x: key, v: bitstring; event(Adopted(b, u, x, uctag(new ucA, v), PRF0)).
+query b: bitstring, u: bitstring, x: key, v: bitstring, m: bitstring;
+   event(Adopted(b, u, x, uctag(new ucA, v), m)) && attacker(x).
+m4_ifdef({{MAL_RECOVERY}}, {{
+query b: bitstring, u: bitstring, x: key, s: key; event(Adopted(b, u, x, rctag(new ucA, s), PRF0)).
+query b: bitstring, u: bitstring, x: key, s: key, m: bitstring;
+   event(Adopted(b, u, x, rctag(new ucA, s), m)) && attacker(x).
+}})
+
+(* Reachability of the honest runs those queries are about: sign-ins holding Alice's own u_c on
+   the registering browser and on a browser with no pin, and with MAL_RECOVERY the same two
+   recoveries *)
+query user: bitstring, ui: bitstring, alice: sid;
+   event(ClientSignedIn(new aid[!1 = alice], user, new ucA[!1 = alice])) && event(Registered(new aid[!1 = alice], ui, ui)).
+query user: bitstring, alice: sid; event(ClientSignedIn(new bidF[!1 = alice], user, new ucA[!1 = alice])).
+m4_ifdef({{MAL_RECOVERY}}, {{
+query user: bitstring, ui: bitstring, alice: sid;
+   event(ClientRecovered(new aid[!1 = alice], user, new ucA[!1 = alice])) && event(Registered(new aid[!1 = alice], ui, ui)).
+query user: bitstring, alice: sid; event(ClientRecovered(new bidR[!1 = alice], user, new ucA[!1 = alice])).
+}})
+
+(* Why A-S4 is left out: a link opened in a browser with no pin creates a passkey for Alice's
+   user id tagged from the link's u_c, and a sign-in with it on another browser with no pin
+   adopts that u_c *)
+query alice: sid, ui: bitstring, x: key;
+   event(SessionStarted(new bidF[!1 = alice], ui, x)) && event(Registered(new aid[!1 = alice], ui, ui)) && attacker(x).
 
 (* The accepted residual: a browser with no pin has nothing to check a link's u_c against, and
    adopts it *)
@@ -3189,6 +3235,12 @@ END *)}})
 m4_ifdef({{VARIANT_malicious_link}}, {{(* EXPECTPV
 RESULT not attacker(ucA[!1 = v_6]) is true.
 RESULT not (event(HandleTagged(aid[!1 = alice],ui_7,x)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(x)) is true.
+RESULT not (event(SessionStarted(aid[!1 = alice],ui_7,x)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(x)) is true.
+RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_6],v_7),PRF0)) is true.
+RESULT not (event(Adopted(b,u,x,uctag(ucA[!1 = v_6],v_7),m)) && attacker(x)) is true.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
+RESULT not event(ClientSignedIn(bidF[!2 = v_6,!1 = alice],user,ucA[!1 = alice])) is false.
+RESULT not (event(SessionStarted(bidF[!2 = v_6,!1 = alice],ui_7,x)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(x)) is false.
 RESULT not (event(SessionStarted(bidL[!2 = v_6,!1 = v_7],u,x)) && attacker(x)) is false.
 RESULT not (event(ClientRecovered(aid[!1 = v_6],u,x)) && attacker(x)) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_6),m)) ==> x = y is true.
@@ -3196,12 +3248,57 @@ RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
 RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
 END *)}})
 
+m4_ifdef({{VARIANT_malicious_link_recovery}}, {{(* EXPECTPV
+RESULT not attacker(ucA[!1 = v_11]) is true.
+RESULT not (event(HandleTagged(aid[!1 = alice],ui_9,x)) && event(Registered(aid[!1 = alice],ui_9,ui_9)) && attacker(x)) is true.
+RESULT not (event(SessionStarted(aid[!1 = alice],ui_9,x)) && event(Registered(aid[!1 = alice],ui_9,ui_9)) && attacker(x)) is true.
+RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_11],v_12),PRF0)) is true.
+RESULT not (event(Adopted(b,u,x,uctag(ucA[!1 = v_11],v_12),m)) && attacker(x)) is true.
+RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_11],s),PRF0)) is true.
+RESULT not (event(Adopted(b,u,x,rctag(ucA[!1 = v_11],s),m)) && attacker(x)) is true.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_9,ui_9))) is false.
+RESULT not event(ClientSignedIn(bidF[!2 = v_11,!1 = alice],user,ucA[!1 = alice])) is false.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_9,ui_9))) is false.
+RESULT not event(ClientRecovered(bidR[!2 = v_11,!1 = alice],user,ucA[!1 = alice])) is false.
+RESULT not (event(SessionStarted(bidF[!2 = v_11,!1 = alice],ui_9,x)) && event(Registered(aid[!1 = alice],ui_9,ui_9)) && attacker(x)) is false.
+RESULT not (event(SessionStarted(bidL[!2 = v_11,!1 = v_12],u,x)) && attacker(x)) is false.
+RESULT not (event(ClientRecovered(aid[!1 = v_11],u,x)) && attacker(x)) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_11),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
 m4_ifdef({{VARIANT_malicious_link_latepin}}, {{(* EXPECTPV
 RESULT not attacker(ucA[!1 = v_6]) is true.
 RESULT not (event(HandleTagged(aid[!1 = alice],ui_7,x)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(x)) is false.
+RESULT not (event(SessionStarted(aid[!1 = alice],ui_7,x)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(x)) cannot be proved.
+RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_6],v_7),PRF0)) is true.
+RESULT not (event(Adopted(b,u,x,uctag(ucA[!1 = v_6],v_7),m)) && attacker(x)) is true.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
+RESULT not event(ClientSignedIn(bidF[!2 = v_6,!1 = alice],user,ucA[!1 = alice])) is false.
+RESULT not (event(SessionStarted(bidF[!2 = v_6,!1 = alice],ui_7,x)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(x)) is false.
 RESULT not (event(SessionStarted(bidL[!2 = v_6,!1 = v_7],u,x)) && attacker(x)) is false.
 RESULT not (event(ClientRecovered(aid[!1 = v_6],u,x)) && attacker(x)) is false.
 RESULT event(Adopted(b,u,x,uctag(y,v_6),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_recovery_nomodecheck}}, {{(* EXPECTPV
+RESULT not attacker(ucA[!1 = v_8]) is true.
+RESULT not (event(Adopted(b,u,x,t,m)) && attacker(x)) is true.
+RESULT not event(Adopted(b,u,x,uctag(ucA[!1 = v_8],v_9),PRF0)) is true.
+RESULT not event(Adopted(b,u,x,rctag(ucA[!1 = v_8],s),PRF0)) is false.
+RESULT not (event(SessionStarted(aid[!1 = v_8],u,x)) && attacker(x)) is true.
+RESULT not (event(SessionStarted(bidF[!2 = v_8,!1 = v_9],u,x)) && attacker(x)) is true.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
+RESULT not event(ClientSignedIn(bidF[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
+RESULT not (event(SessionStarted(bidR[!2 = v_8,!1 = v_9],user,userCred)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = v_8],user,userCred)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,userCred)) && event(Registered(aid[!1 = alice],ui_7,ui_7)) && attacker(userCred)) is true.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,ucA[!1 = alice])) && event(Registered(aid[!1 = alice],ui_7,ui_7))) is false.
+RESULT not event(ClientRecovered(bidR[!2 = v_8,!1 = alice],user,ucA[!1 = alice])) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_8),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
 RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
 END *)}})

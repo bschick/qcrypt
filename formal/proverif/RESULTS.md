@@ -386,7 +386,8 @@ The variants:
 - **`malicious-link`** (`LINK`) adds legacy recovery links, opened in the registering browser and
   in a browser with no pin. The attacker sends each link, so it chooses the link's user id and
   u_c. Alice's own links are left out: opening one sends her u_c to the server, so against a
-  malicious server it breaks A-S2 by design.
+  malicious server it breaks A-S2 by design. `malicious-link-recovery` (`LINK MAL_RECOVERY`)
+  adds recovery with words.
 
 In every variant the attacker receives each passkey's user credential tag when the passkey is
 created, so every result holds with that tag public.
@@ -402,7 +403,7 @@ created, so every result holds with that tag public.
 | A-T1 | A session started from a passkey holds the u_c its user credential tag was made from | **true** in every variant, including no-PRF mode |
 | A-W1 | After the attacker steals a superseded word set, a recovery with Alice's registration words never adopts a u_c the server knows | **true** in `malicious-recovery-stolenwords` |
 | A-U1 | A browser accepts a server reply only with the user id it already holds for the flow, including the reply to a session restore | **true** in every variant |
-| A-P1 | The browser that registered never creates a passkey for Alice's account, the user id its registration pinned, with a handle tagged from a u_c the server knows | **true** in `malicious-link` |
+| A-P1 | The browser that registered never creates a passkey for Alice's account, the user id its registration pinned, with a handle tagged from a u_c the server knows | **true** in `malicious-link` and `malicious-link-recovery` |
 | — | A passkey Alice creates carries the user id of the session she added it in, or of her words | **true** in every variant |
 | — | In no-PRF mode, the u_c Alice's browser holds stays secret from the server | attack, by design |
 
@@ -429,10 +430,18 @@ browser accepts it too (A-S4). This is the accepted residual.
 **Recovery links.** A link carries a u_c and no tag, so the browser's pin is the only check on it.
 In `malicious-link` the registering browser compares a link's u_c with its pin before it creates the
 new passkey, and never tags a passkey for Alice's account from the attacker's u_c (A-P1). A link
-for any other account makes the browser adopt the u_c the attacker put in it, which is why the
-`LINK` variants leave out A-E1, A-D1, A-S3 and A-S4. A browser with no pin has nothing to compare a
-link's u_c with: it creates a passkey tagged from that u_c and signs in with it. This is the
-accepted residual, the same trust on first use as an untagged credential on such a browser.
+for any other account makes the browser adopt the u_c the attacker put in it, so the `LINK`
+variants check A-E1 only for credentials tagged from Alice's u_c, and A-S3 only for the user id
+registration pinned. Both hold, and so does A-D1, since a link carries no tag made from her u_c
+and cannot make one. A-S3 in this form also covers a sign-in on the registering browser with a
+passkey that a link created in another browser.
+
+A browser with no pin has nothing to compare a link's u_c with: it creates a passkey tagged from
+that u_c and signs in with it. This is the accepted residual, the same trust on first use as an
+untagged credential on such a browser. The passkey also carries the residual to other browsers.
+A link carrying Alice's user id creates a passkey for her account tagged from the link's u_c as
+soon as the ceremony ends, whether or not the recovery completes, and a sign-in with that passkey
+on another browser with no pin adopts that u_c. That is why the `LINK` variants leave out A-S4.
 
 **Mutations.** Each removes or weakens one of the browser's checks:
 
@@ -448,9 +457,10 @@ accepted residual, the same trust on first use as an untagged credential on such
 | `malicious-existing-firstuse-nouicheck-login` | the sign-in user-id check, on an existing account | A-S3 and A-U1 **attack**: on the registering browser, a sign-in with its untagged passkey is switched to an account the server controls, with "no-PRF" and the server's u_c |
 | `malicious-recovery-nouicheck-reg` | the registration user-id check | A-U1 **attack**: registration pins and signs in under the user id the reply carries. A-S3R holds, because the words' tag protects a later recover3 |
 | `malicious-recovery-nouicheck-recoververify` | the recover/verify user-id check | A-U1 **attack**: recovery ends on another user id, with Alice's own u_c |
+| `malicious-recovery-nomodecheck` | the recover/verify check that the reply's mode equals the mode the recovery started in | A-D1 **attack** through a word set: on a browser with no pin, recover3 reports PRF and recover/verify reports no-PRF, and the browser pins Alice's account as no-PRF. Only the PRF to no-PRF direction matters to the modeled properties; the code also halts on the reverse, so that a reply cannot change the mode the new passkey was created in |
 | `malicious-twoaccounts-nouicheck-reauth` | the reauthentication user-id check | A-U1 **attack**: a reauthentication moves the session to Alice's other account |
 | `malicious-nouicheck-session` | the session-restore user-id check | A-U1 **attack**: a browser signs in to Alice's account, and the reply to its session restore moves the session to another user id, still holding her u_c. In the code that session also fails its next userCred read, since the browser's copy of u_c is bound to the original user id and pkId |
-| `malicious-link-latepin` | the pin checks before a recovery creates its passkey | A-P1 **attack**: the registering browser opens a link carrying Alice's user id and the attacker's u_c, and creates a passkey for her account tagged from that u_c before any pin check |
+| `malicious-link-latepin` | the pin checks before a recovery creates its passkey | A-P1 **attack**: the registering browser opens a link carrying Alice's user id and the attacker's u_c, and creates a passkey for her account tagged from that u_c before any pin check. A-S3 for the pinned user id ends in "cannot be proved", since the only pin checks left are the code's negative lookups |
 | `malicious-recovery-stolenwords-unsaltedwordstag` | the recovery tag's salt: the tag comes from u_c alone | A-W1 **attack**: the tag read from the stolen set is also the registration words' tag, and a recovery with those words accepts a u_c forged from it |
 | `malicious-noadd-shorthandletag` | the user credential tag's length: it can be matched once known | A-E1, A-D1, A-S4 and A-T1 **attack**: a sign-in on a browser with no pin accepts "no-PRF" with a u_c forged from the tag registration published. The registering browser holds through its pin, and `malicious-noadd` holds throughout |
 
@@ -473,7 +483,9 @@ run that ends holding the server's u_c does not satisfy it:
 - in `malicious-link`, a link recovery on the registering browser for an account it holds no pin
   for. This one ends with the link's u_c, which the attacker chose, since Alice's own links are
   not modeled. It shows that path runs, so A-P1 does not hold only because the link flow never
-  reaches the passkey.
+  reaches the passkey. Both link variants also reach honest sign-ins with Alice's own u_c on the
+  registering browser and on a browser with no pin, and `malicious-link-recovery` honest
+  recoveries on each.
 
 **Modeling note: the registering browser.** It signs in through `LoginRegistered`, recovers
 through `RecoveryRegistered`, and opens links through `LinkRecoveryRegistered`. Two choices there

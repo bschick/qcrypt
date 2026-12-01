@@ -399,7 +399,7 @@ what each trace shows. The headline properties, for PRF accounts:
 | A-N1 | A logged request of Alice's is never accepted again | a request log | — |
 | A-S2, A-E1 | A malicious server never learns Alice's PRF u_c, and every u_c her browsers adopt stays secret from it | a malicious server, for new accounts | a malicious server, for an existing account's untagged credentials (A-E1) |
 | A-D1, A-S3, A-S4, A-S3R, A-S4R, A-T1, A-U1 | The browser's pin, tag and user-id checks keep it on Alice's account and her u_c | a malicious server | — |
-| A-P1 | The browser that registered, which holds Alice's pin, never creates a passkey for her account tagged from a u_c the server knows | a malicious server sending recovery links | a browser with no pin, which takes a link's u_c as given (the accepted residual) |
+| A-P1 | The browser that registered, which holds Alice's pin, never creates a passkey for her account tagged from a u_c the server knows | a malicious server sending recovery links | a browser with no pin, which takes a link's u_c as given, and another browser with no pin that signs in with the passkey such a link created (the accepted residual) |
 | A-W1 | A recovery with a word set the attacker has not stolen never adopts a u_c the server knows | a malicious server holding one of Alice's superseded word sets | a recovery with that stolen set itself (the accepted residual) |
 | A-S5 | Messages Alice encrypts stay secret from a malicious server, even one that learns her password | for new accounts, by A-E1 and C-S1 together (two separate models) | — |
 
