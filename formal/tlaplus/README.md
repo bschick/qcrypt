@@ -147,4 +147,5 @@ properties:
 | S-W2 | Old words are not accepted after a replace | every variant with the `recovery` handlers | — |
 | S-R2 | A completed recovery leaves no passkey added by a session on an evicted passkey | `conditional-writes-block-signin`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `versioned-sweep-conditional-writes-stale` |
 | S-X1 | `verifyCookie` never accepts a cookie issued for a passkey that was already deleted | `conditional-session`, `versioned-sweep-conditional-writes`, `conditional-two-recoveries` | `conditional-session-stale`, `versioned-sweep-conditional-writes-stale` |
+| S-D1 | Once the user is deleted, no passkey item remains | `conditional-session` | `unconditional-session`, `conditional-session-stale` |
 | S-B3 | A recovery does not complete once a later recover3 was accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`; harmless, every consume is still guarded by S-B1 and S-B2 |

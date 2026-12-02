@@ -86,6 +86,7 @@ passkey, replace words, recover3, confirm, recover/verify and all three observer
 | S-W2 | Old words are not accepted after a replace | every `recovery` variant | — |
 | S-R2 | When a recovery completes, no passkey added by a session whose passkey it evicted remains | `conditional-writes-block-signin`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `versioned-sweep-conditional-writes-stale` |
 | S-X1 | verifyCookie never accepts a cookie issued for a passkey that was already deleted | `conditional-session`, `versioned-sweep-conditional-writes`, `conditional-two-recoveries` | `conditional-session-stale`, `versioned-sweep-conditional-writes-stale` |
+| S-D1 | Once the user is deleted, no passkey item remains | `conditional-session` | `unconditional-session`, `conditional-session-stale` |
 | witnesses | logout done; user deleted; a passkey deleted with the session ended; a passkey deleted with the session kept; sign-in token verified; recovery done; done with new words; done after a partial confirm; recovered token verified; a cookie issued for an already deleted passkey; a passkey added; an add retried after the version moved; a delete-all retried | — | all, as expected |
 
 The user-delete revocation property is structural in this encoding, since a consistent read of
@@ -102,6 +103,11 @@ not conditioned on the session that authorized it.
 start and writes its key after recover/verify has consumed the recover challenge, so the
 recovery completes with the replacement's words. The write is not conditioned on the session
 that authorized it.
+
+**The S-D1 counterexample (`unconditional-session`).** An add-passkey request and a delete of
+c0, the only passkey, both verify the same cookie. The delete removes c0 and its consistent count
+finds no passkeys. The add's create of c1 lands, and then the delete removes the user, which
+leaves c1 with no user. Neither the create nor the user delete is conditioned on the other.
 
 **S-B3.** The later recover3 has passed its proof check but not written, or writes between a
 consume and the write that follows it, while the earlier recovery completes. Every consume is
@@ -123,8 +129,12 @@ since the replace write carries no condition.
 
 **The server code** (`conditional-session`, `versioned-sweep-conditional-writes`,
 `conditional-two-recoveries`) adds the session conditions on replace, delete and logout and the
-read rules of `verifyCookie`, and holds every property it checks, S-X1 included. Its witnesses
-show each code path is reached: a cookie issued for an already deleted passkey (a sign-in racing
+read rules of `verifyCookie`, and holds every property it checks, S-X1 and S-D1 included. For
+S-D1, a create that commits before the delete's count makes the count non-zero, so the user
+stays. Deleting the session's passkey ends the session and moves the version in one write, so a
+create that has not committed by then fails its version condition, and its retry finds the
+cookie's session no longer current. A cookie that a late sign-in issues for the deleted passkey
+fails verifyCookie's lookup (S-X1), so it cannot authorize an add. The server code's witnesses show each code path is reached: a cookie issued for an already deleted passkey (a sign-in racing
 a delete, or in `conditional-two-recoveries` a second confirm deleting r1 between recover/verify's
 create and its write), a committed add, an add retried after the version moved, and a delete-all
 retried.
@@ -132,11 +142,14 @@ retried.
 **The `-stale` variants** give every cookie eventually consistent reads. In
 `conditional-session-stale` a sign-in checks c0, a delete removes c0 and ends that session, the
 sign-in's Users write lands anyway and issues a cookie for c0, and a later request's stale
-lookup still finds c0 (S-X1). In `versioned-sweep-conditional-writes-stale` the same sign-in's
+lookup still finds c0 (S-X1). When that request is an add and c0 was the only passkey, its
+session check passes, since the sign-in's write made that cookie current. The add reads the
+version after the delete moved it, so its create lands between the delete's count and its user
+delete (S-D1). In `versioned-sweep-conditional-writes-stale` the same sign-in's
 write lands after recover/verify has consumed its challenge, and its cookie, accepted through a
 stale lookup, adds a passkey that the completed recovery keeps (S-R2) or replaces the words
 before recover/verify's last write (S-W1). `FRESH_CONSISTENT`, no read older than the cookie's
-issue, removes all three. The server gets that floor by reading cookies younger than
+issue, removes all four. The server gets that floor by reading cookies younger than
 `RECENT_COOKIE_SEC` consistently, so the result rests on replica lag staying below that window,
 less the second of `iat` rounding and any instance clock skew, which the model cannot check.
 

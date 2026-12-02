@@ -373,6 +373,8 @@ Inv_OldWordsRejected == "old_words_accepted" \notin violations
 Inv_NoPasskeySurvives == "passkey_survives_recovery" \notin violations
 \* S-X1: a cookie issued for a passkey that was already deleted is never accepted by verifyCookie
 Inv_DeletedPasskeySession == "deleted_passkey_session_accepted" \notin violations
+\* S-D1: once the user is deleted, no passkey item remains
+Inv_NoOrphanPasskey == userExists \/ auths = {}
 
 \* Witnesses, expected to be violated
 NoLogout == "logout_done" \notin seen
@@ -391,11 +393,11 @@ NoSweepRetry == "sweep_retried" \notin seen
 
 (* VARIANTS
 DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE
-unconditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} Inv_OneLive:holds Inv_Logout:holds NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
+unconditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} Inv_OneLive:holds Inv_Logout:holds Inv_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
 unconditional-recovery ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
 unconditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rv","obs_a","obs_r"} Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:violated NoRecoveryDone:violated NoRecoveryAfterPartial:violated
-conditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_OneLive:holds Inv_Logout:holds Inv_DeletedPasskeySession:holds NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated
-conditional-session-stale ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE Inv_OneLive:holds Inv_Logout:holds Inv_DeletedPasskeySession:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
+conditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_OneLive:holds Inv_Logout:holds Inv_DeletedPasskeySession:holds Inv_NoOrphanPasskey:holds NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated
+conditional-session-stale ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE Inv_OneLive:holds Inv_Logout:holds Inv_DeletedPasskeySession:violated Inv_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
 conditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rv","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:holds Inv_DeletedPasskeySession:holds NoRecoveryDone:violated NoRecoveryAfterPartial:violated NoBornDeadCookie:violated NoSweepRetry:violated
 versioned-sweep-create-version ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE CREATE_VERSION=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
 conditional-writes ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} COND_WRITES=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
