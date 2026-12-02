@@ -1,0 +1,24 @@
+diff --git a/src/builders/application/chunk-optimizer.js b/src/builders/application/chunk-optimizer.js
+index f84e588e3699df554b4369d5d6cea66e23818619..44d66cc9f53505aafaffe0e81e7a04b8ff5a9718 100755
+--- a/src/builders/application/chunk-optimizer.js
++++ b/src/builders/application/chunk-optimizer.js
+@@ -227,14 +227,17 @@ async function optimizeChunks(original, sourcemap) {
+                 ...(sourcemap
+                     ? {
+                         augmentChunkHash(chunk) {
+-                            let hash = '';
++                            // The debug ID comes from the output map, which can differ between versions of this
++                            // package (and the rolldown version it pins) even when every input map is the same.
++                            // See https://github.com/angular/angular-cli/issues/34774
++                            let hash = require('../../../package.json').version;
+                             for (const id of chunk.moduleIds) {
+                                 const mapHash = maps[id]?.hash;
+                                 if (mapHash) {
+                                     hash += mapHash;
+                                 }
+                             }
+-                            return hash || undefined;
++                            return hash;
+                         },
+                     }
+                     : {}),
