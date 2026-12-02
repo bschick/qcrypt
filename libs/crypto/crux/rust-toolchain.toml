@@ -1,5 +1,5 @@
 # Pinned so rebuilds reproduce the committed crux artifacts byte for byte
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
 targets = ["wasm32-unknown-unknown"]
 profile = "minimal"
