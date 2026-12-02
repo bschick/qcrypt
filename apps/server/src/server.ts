@@ -63,6 +63,8 @@ import {
    ParamError,
    AuthError,
    NotFoundError,
+   TransactionError,
+   isTransactionConflict,
    sanitizeString,
    validB64,
    validUserCredEnc,
@@ -258,7 +260,11 @@ async function _patchUserRecord(
             `${op.eq(attr.lastCredentialId, user.lastCredentialId!)} AND ${op.eq(attr.authCount, user.authCount)}`,
       );
    }
-   const patched = await patch.go({ response: 'all_new', returnOnConditionCheckFailure: true });
+   const patched = await patch
+      .go({ response: 'all_new', returnOnConditionCheckFailure: true })
+      .catch((err: unknown) => {
+         throw isTransactionConflict(err) ? new TransactionError() : err;
+      });
    return patched.rejected ? undefined : patched.data;
 }
 
@@ -810,7 +816,7 @@ async function _createAuthenticator(
    }
 
    if (!created) {
-      throw new Error(`passkey create retries exhausted for ${unverifiedUser.userId}`);
+      throw new TransactionError();
    }
    return auth;
 }
@@ -1175,7 +1181,10 @@ async function patchPasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUser
       .set({
          description,
       })
-      .go({ returnOnConditionCheckFailure: true });
+      .go({ returnOnConditionCheckFailure: true })
+      .catch((err: unknown) => {
+         throw isTransactionConflict(err) ? new TransactionError() : err;
+      });
 
    if (patched.rejected) {
       throw new ParamError('description update failed');
@@ -1495,6 +1504,8 @@ async function deletePasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUse
          throw new AuthError();
       } else if (passkeyResult.code === 'ConditionalCheckFailed') {
          throw new ParamError('authenticator not found');
+      } else if (passkeyResult.code === 'TransactionConflict' || usersResult.code === 'TransactionConflict') {
+         throw new TransactionError();
       } else {
          throw new Error(`passkey delete failed: ${passkeyResult.code}, ${usersResult.code}`);
       }
@@ -1549,7 +1560,7 @@ async function deletePasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUse
       }
 
       if (!deleted) {
-         throw new Error(`user delete retries exhausted for ${verifiedUser.userId}`);
+         throw new TransactionError();
       }
       // Let this happen async
       recordEvent(EventNames.UserDelete, verifiedUser.userId, credId);
@@ -1975,6 +1986,8 @@ export async function handler(event: APIGatewayProxyEventV2, _context: Context) 
          return makeResponse(err.message, 401);
       } else if (err instanceof NotFoundError) {
          return makeResponse(err.message, 404);
+      } else if (err instanceof TransactionError) {
+         return makeResponse(err.message, 409);
       } else {
          const msg = err instanceof Error ? err.name : 'internal error';
          return makeResponse(msg, 500);

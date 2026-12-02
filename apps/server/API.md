@@ -88,6 +88,7 @@ This document provides documentation for the passkey-based authentication server
   - `200 OK`: A [`LoginUserInfo`](#loginuserinfo) JSON object.
   - `400 Bad Request`: The request body or challenge is invalid, or the user already has the maximum allowed passkeys (currently 5).
   - `401 Unauthorized`: The registration response failed verification, or the challenge expired.
+  - `409 Conflict`: Another request locked the account record. Retry from `GET /v1/passkeys/options`.
 
 ### PATCH /v1/passkeys/{credid}
 
@@ -102,6 +103,7 @@ This document provides documentation for the passkey-based authentication server
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request was malformed or the description is invalid.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the passkey record. Retry the request.
 
 ### DELETE /v1/passkeys/{credid}
 
@@ -114,6 +116,7 @@ This document provides documentation for the passkey-based authentication server
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object. If this was the last passkey, the entire user account will be deleted and the response will indicate the user is not verified.
   - `400 Bad Request`: The credential ID is not valid.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the account record. Retry the request.
 
 ## User Endpoints
 
@@ -142,6 +145,7 @@ This document provides documentation for the passkey-based authentication server
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request was malformed or the request body is invalid.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the account record. Retry the request.
 
 ## Recovery Endpoints
 
@@ -205,6 +209,7 @@ session. The first two calls end an existing session. Interleaved recover3 flows
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request body or recovery signature is invalid.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the account record. Retry the request.
 
 ### POST /v1/recover
 
@@ -245,6 +250,7 @@ session. The first two calls end an existing session. Interleaved recover3 flows
   - `200 OK`: A JSON object with a `message` key and a value of "done", along with an expired session cookie.
   - `400 Bad Request`: The request was malformed.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the account record. Retry the request.
 
 ## Request Data Models
 

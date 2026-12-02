@@ -20,12 +20,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import { ConditionalCheckFailedException, TransactionConflictException } from '@aws-sdk/client-dynamodb';
+import { Users } from '../src/models';
 import {
    ParamError,
    AuthError,
    NotFoundError,
+   isTransactionConflict,
    sanitizeString,
    validB64,
    base64UrlEncode,
@@ -62,6 +65,30 @@ describe('Error classes', () => {
       expect(e).toBeInstanceOf(Error);
       expect(e).toBeInstanceOf(NotFoundError);
       expect(e.message).toBe('missing');
+   });
+});
+
+describe('isTransactionConflict', () => {
+   // Only the DynamoDB client is replaced, so ElectroDB wraps the thrown error as it does in production
+   async function patchRejectedWith(error: Error): Promise<unknown> {
+      const send = vi.fn().mockRejectedValue(error);
+      Users.setClient({ send });
+      const caught = await Users.patch({ userId: 'AAAAAAAAAAAAAAAAAAAAAA' })
+         .set({ userName: 'stub user' })
+         .go()
+         .catch((err: unknown) => err);
+      expect(send).toHaveBeenCalledOnce();
+      return caught;
+   }
+
+   it('accepts a transaction conflict thrown through an ElectroDB write', async () => {
+      const conflict = new TransactionConflictException({ message: 'conflict', $metadata: {} });
+      expect(isTransactionConflict(await patchRejectedWith(conflict))).toBe(true);
+   });
+
+   it('rejects other errors thrown through an ElectroDB write', async () => {
+      const conditional = new ConditionalCheckFailedException({ message: 'condition', $metadata: {} });
+      expect(isTransactionConflict(await patchRejectedWith(conditional))).toBe(false);
    });
 });
 
