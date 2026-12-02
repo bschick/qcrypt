@@ -8,7 +8,7 @@
 
 #### Security
 
-- fixed rare server race conditions that could leave an extra passkey or incorrect recovery words (found by TLA+ models)
+- removed narrow server race conditions that could leave an extra passkey or incorrect recovery words (found by TLA+ models)
 - filled gaps in client-side checks of pinned and expected account values [thanks to NovaCraft Studio (@z121245017-ai)]
 - cleared browser memory of lingering passwords after multi-loop decryption [thanks to Aakash (@aaka3h)]
 - updated packages
