@@ -350,21 +350,33 @@ function trackedMatcher(manifest) {
    return (key) => literals.has(key) || expectedMatch(key);
 }
 
-// Single source of truth for the active scope. Three modes:
+// Single source of truth for the active scope. Four modes:
 //   - default            all keys (recursive)
 //   - --no-subdirs       top-level keys only
 //   - --aaguids          only keys under the assets/aaguid/ prefix
+//   - --no-aaguids       all keys except those under the assets/aaguid/ prefix
+//                        (with --no-subdirs, the top-level scope already excludes them)
 // Used by local file enumeration, bucket listing, manifest reconciliation,
 // and the deploy s3 sync source/destination.
 function getScope(argv) {
+   const prefix = 'assets/aaguid/';
    if (argv.aaguids) {
-      const prefix = 'assets/aaguid/';
       return {
          recursive: true,
          inScope: (k) => k.startsWith(prefix),
          label: 'aaguids',
          localSubpath: 'assets/aaguid',
          s3Prefix: prefix,
+      };
+   }
+   if (argv.aaguids === false && argv.subdirs) {
+      return {
+         recursive: true,
+         inScope: (k) => !k.startsWith(prefix),
+         label: 'no-aaguids',
+         localSubpath: '',
+         s3Prefix: '',
+         excludePrefix: prefix,
       };
    }
    return {
@@ -651,6 +663,9 @@ async function runDeploy(argv) {
    if (!scope.recursive) {
       bulkArgs.push('--exclude', '*/*');
    }
+   if (scope.excludePrefix) {
+      bulkArgs.push('--exclude', `${scope.excludePrefix}*`);
+   }
    console.log(
       `deploy: syncing ${newKeys.size} local files from ${relToRoot(localSrc)} to ${s3Dest} (changed files upload)...`,
    );
@@ -739,10 +754,10 @@ async function runDeploy(argv) {
       return;
    }
 
-   // 4. Reconcile the manifest. Only in-scope keys are reconciled — out-of-scope
-   //    entries (subdir files under --no-subdirs, or non-aaguid files under
-   //    --aaguids) are preserved verbatim so a narrowed-scope deploy doesn't
-   //    mis-orphan state a wider deploy put there.
+   // 4. Reconcile the manifest for in-scope keys only. Out-of-scope entries are
+   //    kept unchanged, so a narrowed-scope deploy never orphans files that a
+   //    wider deploy uploaded. Out of scope are subdir files under --no-subdirs,
+   //    non-aaguid files under --aaguids, and aaguid files under --no-aaguids.
    const prevCurrent = manifest.current;
    const inScope = inScopeFor(argv);
 
@@ -1217,11 +1232,13 @@ const addGlobalOpts = (y) =>
 // Constrains the command to the assets/aaguid/ key prefix only — local
 // enumeration, bucket listing, and manifest reconciliation all skip
 // anything outside that subtree. Takes precedence over --subdirs/--no-subdirs.
+// --no-aaguids skips that subtree instead. No default, because getScope treats
+// an omitted flag (undefined) differently from --no-aaguids (false).
 const addAaguidsOpt = (y) =>
    y.option('aaguids', {
       type: 'boolean',
-      default: false,
-      describe: 'Limit scope to the assets/aaguid/ subtree (takes precedence over --subdirs).',
+      describe:
+         'Limit scope to the assets/aaguid/ subtree (takes precedence over --subdirs); --no-aaguids excludes it.',
    });
 
 // Used to detect typo'd commands that would otherwise be silently consumed by
