@@ -51,7 +51,6 @@ import { MatButtonToggleModule } from '@angular/material/button-toggle';
 import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSnackBar } from '@angular/material/snack-bar';
-import { HttpParams } from '@angular/common/http';
 import { CdkAccordionModule } from '@angular/cdk/accordion';
 import { MatExpansionModule } from '@angular/material/expansion';
 import { ClipboardModule } from '@angular/cdk/clipboard';
@@ -174,15 +173,20 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    private async _showTextFromParams() {
       await this.options().optionsLoaded();
 
-      const params = new HttpParams({ fromString: window.location.search });
+      const params = new URLSearchParams(window.location.search);
       if (params.get('cipherarmor')) {
-         const cipherData = parseCipherArmor(params.get('cipherarmor')!);
-         this.cipherWarning.set(INJECTED_WARNING);
-         this._showCipherData(cipherData);
+         try {
+            const cipherData = parseCipherArmor(params.get('cipherarmor')!);
+            this.cipherWarning.set(INJECTED_WARNING);
+            this._showCipherData(cipherData);
+         } catch (err) {
+            console.error(err);
+            this._showCipherError('Cipher armor from the address bar is not valid');
+         }
       }
       if (params.get('cleartext')) {
          this.clearWarning.set(INJECTED_WARNING);
-         this._showClearText(decodeURIComponent(params.get('cleartext')!));
+         this._showClearText(params.get('cleartext')!);
       }
    }
 

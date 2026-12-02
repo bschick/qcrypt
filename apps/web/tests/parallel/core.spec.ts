@@ -105,6 +105,39 @@ test.describe('main page', () => {
       await expect(warnings).toHaveCount(0);
    });
 
+   testWithAuth('URL param text displays as sent', async ({ authFixture }) => {
+      const { page } = authFixture;
+      await authFixture.createTestUser(authFixture.memAuthenticator());
+      const clearInput = page.locator('textarea#clearInput');
+      const cipherInput = page.locator('textarea#cipherInput');
+
+      await page.goto('/?cleartext=plain%20text');
+      await expect(clearInput).toHaveValue('plain text', { timeout: 10000 });
+
+      // '%41bc' must load as typed rather than as 'Abc'
+      const linkText = '100% %41bc';
+      await page.goto(`/?cleartext=${encodeURIComponent(linkText)}`);
+      await expect(clearInput).toHaveValue(linkText, { timeout: 10000 });
+
+      await page.goto('/?cleartext=100%25');
+      await expect(clearInput).toHaveValue('100%', { timeout: 10000 });
+
+      const armor = '{"ct":"AQIDBA","reminder":"decrypt with quick crypt"}';
+      await page.goto(`/?cipherarmor=${encodeURIComponent(armor)}`);
+      await expect(cipherInput).toHaveValue(armor, { timeout: 10000 });
+   });
+
+   testWithAuth('Invalid URL param cipherarmor displays expected error', async ({ authFixture }) => {
+      const { page } = authFixture;
+      await authFixture.createTestUser(authFixture.memAuthenticator());
+      const cipherError = page.locator('div:has(> textarea#cipherInput) > .errorBox');
+
+      for (const armor of ['{"ct":123}', '{"ct":']) {
+         await page.goto(`/?cipherarmor=${encodeURIComponent(armor)}`);
+         await expect(cipherError).toBeVisible({ timeout: 10000 });
+      }
+   });
+
    testWithAuth('a later loop rejects a password used in an earlier loop', async ({ authFixture }) => {
       const { page } = authFixture;
       const testUser = await authFixture.createTestUser(authFixture.memAuthenticator());
