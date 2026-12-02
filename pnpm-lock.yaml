@@ -184,6 +184,9 @@ settings:
 overrides:
   '@zxcvbn-ts/core': 4.2.0
 
+patchedDependencies:
+  '@angular/build@22.3.0': 38905f80539265a0586b8fbdddc60c1e3bb0287ac45cecfa173d03fc447e941e
+
 importers:
 
   .:
@@ -284,7 +287,7 @@ importers:
         version: 22.3.0(chokidar@6.0.0)
       '@angular/build':
         specifier: ^22.3.0
-        version: 22.3.0(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0)
+        version: 22.3.0(patch_hash=38905f80539265a0586b8fbdddc60c1e3bb0287ac45cecfa173d03fc447e941e)(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0)
       '@angular/cli':
         specifier: ^22.3.0
         version: 22.3.0(@types/node@25.9.12)(chokidar@6.0.0)
@@ -299,7 +302,7 @@ importers:
         version: 2.6.9
       '@nx/angular':
         specifier: ^24.1.0
-        version: 24.1.0(@angular-devkit/core@22.3.0(chokidar@6.0.0))(@angular-devkit/schematics@22.3.0(chokidar@6.0.0))(@angular/build@22.3.0(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0))(@babel/traverse@7.29.16(supports-color@8.1.1))(@schematics/angular@22.3.0(chokidar@6.0.0))(@zkochan/js-yaml@0.0.7)(eslint@10.16.0(supports-color@8.1.1))(nx@24.1.0(typescript@6.0.3))(rxjs@7.8.2)(supports-color@8.1.1)(typescript@6.0.3)
+        version: 24.1.0(@angular-devkit/core@22.3.0(chokidar@6.0.0))(@angular-devkit/schematics@22.3.0(chokidar@6.0.0))(@angular/build@22.3.0(patch_hash=38905f80539265a0586b8fbdddc60c1e3bb0287ac45cecfa173d03fc447e941e)(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0))(@babel/traverse@7.29.16(supports-color@8.1.1))(@schematics/angular@22.3.0(chokidar@6.0.0))(@zkochan/js-yaml@0.0.7)(eslint@10.16.0(supports-color@8.1.1))(nx@24.1.0(typescript@6.0.3))(rxjs@7.8.2)(supports-color@8.1.1)(typescript@6.0.3)
       '@nx/workspace':
         specifier: ^24.1.0
         version: 24.1.0(typescript@6.0.3)
@@ -4651,7 +4654,7 @@ snapshots:
     transitivePeerDependencies:
       - chokidar
 
-  '@angular/build@22.3.0(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0)':
+  '@angular/build@22.3.0(patch_hash=38905f80539265a0586b8fbdddc60c1e3bb0287ac45cecfa173d03fc447e941e)(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0)':
     dependencies:
       '@ampproject/remapping': 2.3.0
       '@angular-devkit/architect': 0.2203.0(chokidar@6.0.0)
@@ -6374,7 +6377,7 @@ snapshots:
 
   '@noble/hashes@2.4.0': {}
 
-  '@nx/angular@24.1.0(@angular-devkit/core@22.3.0(chokidar@6.0.0))(@angular-devkit/schematics@22.3.0(chokidar@6.0.0))(@angular/build@22.3.0(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0))(@babel/traverse@7.29.16(supports-color@8.1.1))(@schematics/angular@22.3.0(chokidar@6.0.0))(@zkochan/js-yaml@0.0.7)(eslint@10.16.0(supports-color@8.1.1))(nx@24.1.0(typescript@6.0.3))(rxjs@7.8.2)(supports-color@8.1.1)(typescript@6.0.3)':
+  '@nx/angular@24.1.0(@angular-devkit/core@22.3.0(chokidar@6.0.0))(@angular-devkit/schematics@22.3.0(chokidar@6.0.0))(@angular/build@22.3.0(patch_hash=38905f80539265a0586b8fbdddc60c1e3bb0287ac45cecfa173d03fc447e941e)(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0))(@babel/traverse@7.29.16(supports-color@8.1.1))(@schematics/angular@22.3.0(chokidar@6.0.0))(@zkochan/js-yaml@0.0.7)(eslint@10.16.0(supports-color@8.1.1))(nx@24.1.0(typescript@6.0.3))(rxjs@7.8.2)(supports-color@8.1.1)(typescript@6.0.3)':
     dependencies:
       '@angular-devkit/core': 22.3.0(chokidar@6.0.0)
       '@angular-devkit/schematics': 22.3.0(chokidar@6.0.0)
@@ -6392,7 +6395,7 @@ snapshots:
       semver: 7.8.6
       tslib: 2.9.1
     optionalDependencies:
-      '@angular/build': 22.3.0(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0)
+      '@angular/build': 22.3.0(patch_hash=38905f80539265a0586b8fbdddc60c1e3bb0287ac45cecfa173d03fc447e941e)(@angular/compiler-cli@22.3.0(@angular/compiler@22.3.0)(typescript@6.0.3))(@angular/compiler@22.3.0)(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(@angular/platform-browser@22.3.0(@angular/common@22.3.0(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2))(rxjs@7.8.2))(@angular/core@22.3.0(@angular/compiler@22.3.0)(rxjs@7.8.2)))(@types/node@25.9.12)(postcss@8.5.34)(supports-color@8.1.1)(tslib@2.9.1)(tsx@4.23.15)(typescript@6.0.3)(vitest@5.1.2)(yaml@2.9.0)
     transitivePeerDependencies:
       - '@babel/traverse'
       - '@nx/jest'
