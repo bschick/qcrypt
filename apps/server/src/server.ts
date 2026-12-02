@@ -1523,16 +1523,33 @@ async function deletePasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUse
          }
       }
 
-      // Unconditional because that is the most conservative choice... a concurrent write cannot
-      // block an account delete
-      const deleted = await Users.delete({
-         userId: verifiedUser.userId,
-      }).go({
-         response: 'all_old', // needed to determine of anything was deleted
-      });
+      // This transaction is only to surface conflicts with in-flight transactions for retry
+      let deleted = false;
+      for (let attempt = 0; !deleted && attempt < cc.RETRIES; attempt++) {
+         const result = await AccountService.transaction
+            .write(({ users }) => [
+               users
+                  .delete({ userId: verifiedUser.userId })
+                  .where((attr, op) => op.exists(attr.userId))
+                  .commit(),
+            ])
+            .go();
 
-      if (!deleted?.data) {
-         throw new AuthError();
+         deleted = !result.canceled;
+         if (!deleted) {
+            const code = result.data[0].code;
+            if (code === 'ConditionalCheckFailed') {
+               throw new AuthError();
+            } else if (code === 'TransactionConflict') {
+               await setTimeout(randomInt(5, 25));
+            } else {
+               throw new Error(`user delete failed: ${code}`);
+            }
+         }
+      }
+
+      if (!deleted) {
+         throw new Error(`user delete retries exhausted for ${verifiedUser.userId}`);
       }
       // Let this happen async
       recordEvent(EventNames.UserDelete, verifiedUser.userId, credId);
