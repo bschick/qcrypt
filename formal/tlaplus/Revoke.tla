@@ -23,6 +23,10 @@
      TX            the sign-in's Users write is a transaction that also checks that the passkey
                    item exists, and A3 is a transaction that also checks that the Users record
                    still holds the pair the cookie was verified against
+  This model records which routes look up the session's passkey. Without TX, A3 has no condition
+  on the Users record, and the lookup and the requests read consistently. State.tla's
+  conditional-session variant models the server code's sign-in and delete, with eventually
+  consistent lookups.
   The variants and their expected outcomes are in the VARIANTS block at the end.
 *)
 EXTENDS Naturals, Sequences, FiniteSets

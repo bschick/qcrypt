@@ -6,6 +6,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
 
   # crux PRs fail crux.spec.ts until pnpm build:libs:crux regenerates the artifacts on that branch
   - package-ecosystem: "cargo"

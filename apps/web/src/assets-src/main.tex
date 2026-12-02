@@ -142,7 +142,6 @@ $n_S$ & \textrm{ - 128 bit pseudo random salt}\\
 $N$ & \textrm{ - Block number}\\
 $p$ & \textrm{ - Password text}\\
 $|p|$ & \textrm{ - }$p$\textrm{ byte length}\\
-$r$ & \textrm{ - 384 bits of pseudo random data}\\
 $t$ & \textrm{ - 256 bit MAC tag}\\
 $t_L$ & \textrm{ - Preceding 256 bit MAC tag, or the single byte }\texttt{0x00}\textrm{ at the}\\
 & \phantom{\textrm{ - }}\textrm{start of a loop}\\
@@ -175,9 +174,8 @@ $v$ & \textrm{ - Cipher data version: 8}\\
 \multicolumn{2}{@{}l}{$\mathit{LOOP}: B\textrm{ compute} $}\\
 &$t_L = \mathtt{0x00}$\\
 &$A\rightarrow B: p,h\textrm{ or }\emptyset,a $\\
-&$r = R(384)$\\
-&$n_S = r[0:128)$\\
-&$n_{\mathit{IV}} = r[128:128+|n_{\mathit{IV}}|)$\\
+&$n_S = R(128)$\\
+&$n_{\mathit{IV}} = R(|n_{\mathit{IV}}|)$\\
 &$n_{\mathit{IVH}} = D_H(2,\mathit{kp}_H,H_{n_{\mathit{IV}}}(n_S,a,v,\mathit{lp},|e|))$\\
 &$k_H = D_H(1,\mathit{kp}_H,H_{u_c}(n_S,a,v,\mathit{lp},|e|))$\\
 &$k_S = D_H(1,\mathit{kp}_S,H_{u_c}(n_S,a,v,\mathit{lp},|e|))$\\
@@ -216,8 +214,7 @@ $v$ & \textrm{ - Cipher data version: 8}\\
 
 \begin{tabular}{@{}p{5mm} l}
 
-\multicolumn{2}{@{}l}{$r = R(384)$}\\
-\multicolumn{2}{@{}l}{$n_{\mathit{IV}} = r[0:|n_{\mathit{IV}}|)$}\\
+\multicolumn{2}{@{}l}{$n_{\mathit{IV}} = R(|n_{\mathit{IV}}|)$}\\
 \multicolumn{2}{@{}l}{$f = \textrm{1 if \boxed{\text{TERM}} else 0}$}\\
 \multicolumn{2}{@{}l}{$\mathit{ad}_F = f \mathbin\Vert a \mathbin\Vert n_{\mathit{IV}}$}\\
 \multicolumn{2}{@{}l}{$k_{MN} = D_H(N,\mathit{kp}_B,H_{k_{M0}}(n_S,a,v,\mathit{lp},|e|))$}\\
@@ -325,7 +322,6 @@ $|n_{\mathit{IV}}|$ & \textrm{ - }$n_{\mathit{IV}}$\textrm{ bit length: 192}\\
 $n_S$ & \textrm{ - 128 bit pseudo random salt}\\
 $p_R$ & \textrm{ - 256 bit passkey PRF output}\\
 $\mathit{pkId}$ & \textrm{ - Passkey credential identifier}\\
-$r$ & \textrm{ - 320 bits of pseudo random data}\\
 $s$ & \textrm{ - IndexedDB slot label: ``user-cred-key''}\\
 $t$ & \textrm{ - 256 bit MAC tag}\\
 $u_c$ & \textrm{ - 256 bit user credential (plaintext)}\\
@@ -344,9 +340,8 @@ $v$ & \textrm{ - Cipher data version: 8}\\
 
 \begin{tabular}{@{}p{5mm} l}
 \multicolumn{2}{@{}l}{$\textrm{where }(k, \mathit{cd}_x) \in \{(k_L, \mathit{cd}_u), (p_R, \mathit{cd}_p), (u_r \mathbin\Vert u_i, \mathit{cd}_r)\}$}\\
-\multicolumn{2}{@{}l}{$r = R(320)$}\\
-\multicolumn{2}{@{}l}{$n_S = r[0:128)$}\\
-\multicolumn{2}{@{}l}{$n_{\mathit{IV}} = r[128:128 + |n_{\mathit{IV}}|)$}\\
+\multicolumn{2}{@{}l}{$n_S = R(128)$}\\
+\multicolumn{2}{@{}l}{$n_{\mathit{IV}} = R(|n_{\mathit{IV}}|)$}\\
 \multicolumn{2}{@{}l}{$k_M = D_H(0, \mathit{kp}_M, H_k(n_S, a, v, \mathit{lp}, |e|, e))$}\\
 \multicolumn{2}{@{}l}{$k_S = D_H(1, \mathit{kp}_S, H_k(n_S, a, v, \mathit{lp}, |e|, e))$}\\
 \multicolumn{2}{@{}l}{$\mathit{ad}_F = f \mathbin\Vert a \mathbin\Vert n_{\mathit{IV}} \mathbin\Vert n_S \mathbin\Vert i \mathbin\Vert \mathit{le} \mathbin\Vert \mathit{lp} \mathbin\Vert
@@ -734,11 +729,6 @@ $B.\mathit{key}$ & \textrm{ - Key slots in IndexedDB by }$[s] : k_{\mathit{KS}}$
 \multicolumn{2}{@{}l}{$B\leftarrow S : \mathit{prf}^*, \mathit{ch}, \mathit{cd}_r$} \\
 \multicolumn{2}{@{}l}{$B : u_c = \mathit{cd}_r\textrm{ decryption under }u_r \mathbin\Vert u_i$} \\
 \multicolumn{2}{@{}l}{$B\textrm{ check }u_w \in \{\emptyset, D_H(1, \mathit{kp}_W, H_{u_c}(u_r \mathbin\Vert u_i))\}\textrm{ else }\mathit{err}$} \\
-\multicolumn{2}{@{}l}{$B\leftarrow B.\mathit{pin}[u_i] : \mathit{prf}', \mathit{pk}_U'$} \\
-\multicolumn{2}{@{}l}{$B\textrm{ check }\mathit{prf}' \in \{\emptyset, 0, \mathit{prf}^*\}\textrm{ else }\mathit{err}$} \\
-\multicolumn{2}{@{}l}{$B : (\mathit{pk}_U, ) = P_K(D_H(1, \mathit{kp}_U, u_c))$} \\
-\multicolumn{2}{@{}l}{$B\textrm{ check }\mathit{pk}_U' \in \{\emptyset, \mathit{pk}_U\}\textrm{ else }\mathit{err}$} \\
-\multicolumn{2}{@{}l}{$B\rightarrow B.\mathit{pin}[u_i] : \mathit{prf}^*, \mathit{pk}_U$} \\
 \multicolumn{2}{@{}l}{$B : \mathit{bd} = (u_i, \mathit{ch});\ \mathit{rq} = (\textrm{POST}, \textrm{/v1/recover/confirm}, \mathit{bd})$} \\
 \multicolumn{2}{@{}l}{$B\rightarrow_C S : \mathit{rq}, o$} \\
 \multicolumn{2}{@{}l}{$S\leftarrow S.\mathit{user}[u_i] : \mathit{pk}_R, c_A$} \\
@@ -750,6 +740,11 @@ $B.\mathit{key}$ & \textrm{ - Key slots in IndexedDB by }$[s] : k_{\mathit{KS}}$
 \multicolumn{2}{@{}l}{$S : \mathit{ch} = R(256);\ b = H_\emptyset(\mathit{pk}_R \mathbin\Vert \textrm{``:''} \mathbin\Vert c_A \mathbin\Vert \textrm{``:''} \mathbin\Vert \mathit{pk}_U)$} \\
 \multicolumn{2}{@{}l}{$S\rightarrow S.\mathit{chal}[\textrm{``recover''}, \mathit{ch}] : u_i, b$} \\
 \multicolumn{2}{@{}l}{$B\leftarrow S : \mathit{ro}$} \\
+\multicolumn{2}{@{}l}{$B\leftarrow B.\mathit{pin}[u_i] : \mathit{prf}', \mathit{pk}_U'$} \\
+\multicolumn{2}{@{}l}{$B\textrm{ check }\mathit{prf}' \in \{\emptyset, 0, \mathit{prf}^*\}\textrm{ else }\mathit{err}$} \\
+\multicolumn{2}{@{}l}{$B : (\mathit{pk}_U, ) = P_K(D_H(1, \mathit{kp}_U, u_c))$} \\
+\multicolumn{2}{@{}l}{$B\textrm{ check }\mathit{pk}_U' \in \{\emptyset, \mathit{pk}_U\}\textrm{ else }\mathit{err}$} \\
+\multicolumn{2}{@{}l}{$B : \mathit{prf} = \mathit{prf}^*$} \\
 \multicolumn{2}{@{}l}{$B : \mathit{ch} = \mathit{ro}.\mathit{ch};\ u_t = D_H(1, \mathit{kp}_T, H_{u_c}(u_i));\ u_h = u_i \mathbin\Vert u_t$} \\
 \multicolumn{2}{@{}l}{$B : \mathit{ro}.u_i = u_h$} \\
 \multicolumn{2}{@{}l}{$B\rightarrow M : \mathit{ro}, p_S$} \\
@@ -767,8 +762,8 @@ $B.\mathit{key}$ & \textrm{ - Key slots in IndexedDB by }$[s] : k_{\mathit{KS}}$
 \multicolumn{2}{@{}l}{$S\rightarrow S.\mathit{user}[u_i] : c_A + 1$} \\
 \multicolumn{2}{@{}l}{$S\textrm{ create }\mathit{ck}, \mathit{cs}$} \\
 \multicolumn{2}{@{}l}{$B\leftarrow S : u_i^*, u_n, \mathit{prf}^*, \mathit{pkId}^*, \mathit{cs}, \mathit{ck}$} \\
-\multicolumn{2}{@{}l}{$B\textrm{ check }u_i^* == u_i\textrm{ and }\mathit{pkId}^* == \mathit{rr}.\mathit{pkId}\textrm{ else }\mathit{err}$} \\
-\multicolumn{2}{@{}l}{$B\textrm{ run Session Start for }u_i, \mathit{rr}.\mathit{pkId}, \mathit{prf}^*$} \\
+\multicolumn{2}{@{}l}{$B\textrm{ check }u_i^* == u_i, \mathit{pkId}^* == \mathit{rr}.\mathit{pkId}\textrm{ and }\mathit{prf}^* == \mathit{prf}\textrm{ else }\mathit{err}$} \\
+\multicolumn{2}{@{}l}{$B\textrm{ run Session Start for }u_i, \mathit{rr}.\mathit{pkId}, \mathit{prf}$} \\
 \end{tabular}
 
 \vspace{\notegap}

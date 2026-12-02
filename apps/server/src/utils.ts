@@ -39,6 +39,17 @@ export class AuthError extends Error {
 
 export class NotFoundError extends Error {}
 
+export class TransactionError extends Error {
+   constructor(msg: string = 'record locked, try again') {
+      super(msg);
+   }
+}
+
+// A non-transaction EDB write throws an ElectroError whose cause is the DynamoDB client error
+export function isTransactionConflict(err: unknown): boolean {
+   return err instanceof Error && err.cause instanceof Error && err.cause.name === 'TransactionConflictException';
+}
+
 const filter = new FilterXSS({
    whiteList: {},
    stripIgnoreTag: true,

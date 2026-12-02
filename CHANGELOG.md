@@ -1,5 +1,18 @@
 # CHANGELOG.md
 
+## 8.0.7 (2026-12-01)
+
+#### Changes
+
+- removed duplicate decoding of url params causing some text to be mangled [thanks to Aakash (@aaka3h)]
+
+#### Security
+
+- removed narrow server race conditions that could leave an extra passkey or incorrect recovery words (found by TLA+ models)
+- filled gaps in client-side checks of pinned and expected account values [thanks to NovaCraft Studio (@z121245017-ai)]
+- cleared browser memory of lingering passwords after multi-loop decryption [thanks to Aakash (@aaka3h)]
+- updated packages
+
 ## 8.0.6 (2026-11-24)
 
 #### Changes

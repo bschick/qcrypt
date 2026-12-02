@@ -10,7 +10,9 @@
 #
 # --suite secrets runs the heap secret scans in tests/secrets instead. Locally
 # those are served from the optimized test build, because the development build
-# keeps destroyed views reachable and the scans would report them as leaks.
+# keeps destroyed views reachable and the scans would report them as leaks. They
+# run in one worker, because parallel heap snapshots exhaust memory on a 6 GiB VM
+# and the account tests then time out; pass --workers=N to override.
 #
 # Usage:
 #   run_e2e.sh --project local|prod [--suite e2e|secrets] [--loops N] [extra playwright args...]
@@ -191,7 +193,7 @@ for ((i = 1; i <= LOOPS; i++)); do
    fi
    if [[ "$SUITE" == "secrets" ]]; then
       pnpm exec playwright test --config apps/web/playwright.config.ts \
-         --project="$PROJECT" apps/web/tests/secrets \
+         --project="$PROJECT" --workers=1 apps/web/tests/secrets \
          ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}
    else
       run_stage "sequential" \

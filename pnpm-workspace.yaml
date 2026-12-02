@@ -10,3 +10,9 @@ allowBuilds:
   msgpackr-extract: true
   nx: true
 
+overrides:
+  # See: https://github.com/zxcvbn-ts/zxcvbn/issues/364
+  '@zxcvbn-ts/core': 4.2.0
+
+patchedDependencies:
+  '@angular/build@22.3.0': patches/@angular__build@22.3.0.patch

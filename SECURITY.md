@@ -56,6 +56,8 @@ Thanks to the following security researchers:
 | Blake Prins (@prins1bap-ui)                                         | 3        |
 | destro4evr                                                          | 3        |
 | CapsenR                                                             | 2        |
+| NovaCraft Studio (@z121245017-ai)                                   | 1        |
+| Aakash (@aaka3h)                                                    | 1        |
 | Leonardo Oliveira (@L30N4RDO-D)                                     | 1        |
 | David (@pythonyx135793)                                             | 1        |
 | Prashikshit Saini (@PrashikshitSaini)                               | 1        |

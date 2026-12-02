@@ -19,7 +19,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
-import { base64ToBytes, bytesToBase64 } from './utils';
+import { base64ToBytes, bytesToBase64, ParamError } from './utils';
 
 export function makeCipherArmor(
    cipherData: Uint8Array,
@@ -83,6 +83,9 @@ export function parseCipherArmor(cipherArmor: string): Uint8Array<ArrayBuffer> {
       throw new Error('Missing ct in cipher armor text');
    }
    const ct = jsonParts.ct;
+   if (typeof ct !== 'string') {
+      throw new ParamError('Invalid ct in cipher armor text');
+   }
 
    // note that we ignore lps in the original V1 cipher armor since it was
    // never used in the wild

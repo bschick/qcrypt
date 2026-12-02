@@ -88,6 +88,7 @@ This document provides documentation for the passkey-based authentication server
   - `200 OK`: A [`LoginUserInfo`](#loginuserinfo) JSON object.
   - `400 Bad Request`: The request body or challenge is invalid, or the user already has the maximum allowed passkeys (currently 5).
   - `401 Unauthorized`: The registration response failed verification, or the challenge expired.
+  - `409 Conflict`: Another request locked the account record. Retry from `GET /v1/passkeys/options`.
 
 ### PATCH /v1/passkeys/{credid}
 
@@ -102,6 +103,7 @@ This document provides documentation for the passkey-based authentication server
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request was malformed or the description is invalid.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the passkey record. Retry the request.
 
 ### DELETE /v1/passkeys/{credid}
 
@@ -114,6 +116,7 @@ This document provides documentation for the passkey-based authentication server
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object. If this was the last passkey, the entire user account will be deleted and the response will indicate the user is not verified.
   - `400 Bad Request`: The credential ID is not valid.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the account record. Retry the request.
 
 ## User Endpoints
 
@@ -142,6 +145,7 @@ This document provides documentation for the passkey-based authentication server
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request was malformed or the request body is invalid.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the account record. Retry the request.
 
 ## Recovery Endpoints
 
@@ -205,6 +209,7 @@ session. The first two calls end an existing session. Interleaved recover3 flows
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request body or recovery signature is invalid.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the account record. Retry the request.
 
 ### POST /v1/recover
 
@@ -245,6 +250,7 @@ session. The first two calls end an existing session. Interleaved recover3 flows
   - `200 OK`: A JSON object with a `message` key and a value of "done", along with an expired session cookie.
   - `400 Bad Request`: The request was malformed.
   - `401 Unauthorized`: The request is not authorized.
+  - `409 Conflict`: Another request locked the account record. Retry the request.
 
 ## Request Data Models
 
@@ -304,7 +310,7 @@ Sent to `PUT /v1/recover3/key` to replace the account's recovery key.
 - `timestamp` (string): Milliseconds since the epoch, as a decimal string, when the signature was made.
 - `nonce` (string): A caller-chosen single-use value.
 - `signature` (string): A [recovery proof](#proofs) in nonce form, over the authenticated `userId`, `timestamp`, and `nonce`, made with the new recovery secret.
-- `userCredEnc` (string): The user credential encrypted under the new recovery secret. Required for PRF accounts.
+- `userCredEnc` (string): The user credential encrypted under the new recovery secret. Required for PRF accounts, rejected otherwise.
 
 ## Response Data Models
 
@@ -391,7 +397,7 @@ consistent read may miss a recent write, usually one from within the last second
 
 ## Authorization
 
-Endpoints that require authorization expect a `__Host-JWT` cookie, a `x-csrf-token` header, and a proof header to be sent with the request. The cookie and `csrf` token are issued by the `POST /v1/auth/verify` and `POST /v1/reg/verify` endpoints upon successful authentication. Once a session cookie is obtained, the `csrf` token is also returned by the `GET /v1/session` endpoint. The cookie contains a JSON Web Token (JWT) for authorization. The JWT is valid for a limited time or until `DELETE /v1/session` is called which returns a `__Host-JWT` cookie without a JWT, ending a session and invalidating the `csrf` token immediately.
+Endpoints that require authorization expect a `__Host-JWT` cookie, a `x-csrf-token` header, and a proof header to be sent with the request. The cookie and `csrf` token are issued by the `POST /v1/auth/verify` and `POST /v1/reg/verify` endpoints upon successful authentication. Once a session cookie is obtained, the `csrf` token is also returned by the `GET /v1/session` endpoint. The cookie contains a JSON Web Token (JWT) for authorization. The JWT is valid for a limited time or until `DELETE /v1/session` is called which returns a `__Host-JWT` cookie without a JWT, ending a session and invalidating the `csrf` token immediately. An existing session also ends with a new sign in or recovery.
 
 Most authorized endpoints require a `x-nonce-proof` header, which carries a [user credential proof](#proofs) in nonce form, except `POST /v1/passkeys/verify`, which requires a `x-challenge-proof` header, which carries a [user credential proof](#proofs) in challenge form.
 
@@ -400,17 +406,18 @@ Most authorized endpoints require a `x-nonce-proof` header, which carries a [use
 A proof is an ML-DSA-65 signature that shows the client holds the private key for a public key the server stores. Each kind of proof is signed under its own context string. Every timestamp is milliseconds since the epoch, as a decimal string, and must be within 2 minutes of the server's clock.
 
 - **User credential proofs:** Made with the key derived from the user credential. The signature covers `userId`, the HTTP method, path, `timestamp`, a nonce or challenge, the SHA-256 digest of the request body, and the query string. There are two forms:
-  - *Nonce form:* Sent in the `x-nonce-proof` header as a comma-separated `signature,timestamp,nonce` value. The client chooses a new random `nonce` for each request. On requests that change state, a nonce is accepted only once within the timestamp window.
-  - *Challenge form:* Sent in the `x-challenge-proof` header as a comma-separated `signature,timestamp` value. In place of a nonce, it signs the `challenge` in the request body, which the server returned from the preceding call:
+  - _Nonce form:_ Sent in the `x-nonce-proof` header as a comma-separated `signature,timestamp,nonce` value. The client chooses a new random `nonce` for each request. On requests that change state, a nonce is accepted only once within the timestamp window.
+  - _Challenge form:_ Sent in the `x-challenge-proof` header as a comma-separated `signature,timestamp` value. In place of a nonce, it signs the `challenge` in the request body, which the server returned from the preceding call:
     - `POST /v1/reg/verify`: the challenge from `POST /v1/reg/options`
     - `POST /v1/recover/confirm`: the challenge from `POST /v1/recover3`
     - `POST /v1/recover/verify`: the challenge from `POST /v1/recover/confirm`
     - `POST /v1/passkeys/verify`: the challenge from `GET /v1/passkeys/options`
 
     It signs the `userId` in the request body, or for `POST /v1/passkeys/verify` the authenticated user's `userId`.
+
 - **Recovery proofs:** Made with the key derived from the recovery secret, and sent in the request body. There are two forms:
-  - *Nonce form:* `POST /v1/recover3` and `PUT /v1/recover3/key` sign `userId`, `timestamp`, and a client-chosen `nonce`. A nonce is accepted only once within the timestamp window.
-  - *Challenge form:* `POST /v1/reg/verify` signs `userId`, a timestamp, the challenge returned by `POST /v1/reg/options`, and the `userCredPubKey` sent to `POST /v1/reg/options`, sending the timestamp in its `recoveryTimestamp` field and the signature in its `recoverySignature` field.
+  - _Nonce form:_ `POST /v1/recover3` and `PUT /v1/recover3/key` sign `userId`, `timestamp`, and a client-chosen `nonce`. A nonce is accepted only once within the timestamp window.
+  - _Challenge form:_ `POST /v1/reg/verify` signs `userId`, a timestamp, the challenge returned by `POST /v1/reg/options`, and the `userCredPubKey` sent to `POST /v1/reg/options`, sending the timestamp in its `recoveryTimestamp` field and the signature in its `recoverySignature` field.
 
 A request carries at most one proof header, of the form its endpoint requires. A request with any other proof header is rejected, with `400 Bad Request` from an authenticated endpoint and `401 Unauthorized` from the others.
 

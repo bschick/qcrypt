@@ -20,7 +20,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
 
-import { makeCipherArmor, parseCipherArmor, bytesToBase64 } from '../index';
+import { makeCipherArmor, parseCipherArmor, bytesToBase64, ParamError } from '../index';
 import { isEqualArray } from './test-helpers';
 
 const CIPHER_DATA = new Uint8Array([1, 2, 3, 4, 250, 251, 252, 253]);
@@ -45,5 +45,12 @@ describe('parseCipherArmor', () => {
       expect(() => parseCipherArmor('{"notct":"abc"}')).toThrowError(/Missing ct/);
       expect(() => parseCipherArmor('{"ct":')).toThrowError(/not formatted correctly/);
       expect(() => parseCipherArmor('https://quickcrypt.org?other=1')).toThrowError(/not formatted correctly/);
+   });
+
+   it('rejects a ct that is not a string', () => {
+      expect(isEqualArray(parseCipherArmor(`{"ct":"${CIPHER_B64}"}`), CIPHER_DATA)).toBe(true);
+      for (const ct of ['123', 'null', 'true', `["${CIPHER_B64}"]`, `{"ct":"${CIPHER_B64}"}`]) {
+         expect(() => parseCipherArmor(`{"ct":${ct}}`)).toThrow(ParamError);
+      }
    });
 });

@@ -104,4 +104,69 @@ test.describe('main page', () => {
       await cipherInput.press('Backspace');
       await expect(warnings).toHaveCount(0);
    });
+
+   testWithAuth('URL param text displays as sent', async ({ authFixture }) => {
+      const { page } = authFixture;
+      await authFixture.createTestUser(authFixture.memAuthenticator());
+      const clearInput = page.locator('textarea#clearInput');
+      const cipherInput = page.locator('textarea#cipherInput');
+
+      await page.goto('/?cleartext=plain%20text');
+      await expect(clearInput).toHaveValue('plain text', { timeout: 10000 });
+
+      // '%41bc' must load as typed rather than as 'Abc'
+      const linkText = '100% %41bc';
+      await page.goto(`/?cleartext=${encodeURIComponent(linkText)}`);
+      await expect(clearInput).toHaveValue(linkText, { timeout: 10000 });
+
+      await page.goto('/?cleartext=100%25');
+      await expect(clearInput).toHaveValue('100%', { timeout: 10000 });
+
+      const armor = '{"ct":"AQIDBA","reminder":"decrypt with quick crypt"}';
+      await page.goto(`/?cipherarmor=${encodeURIComponent(armor)}`);
+      await expect(cipherInput).toHaveValue(armor, { timeout: 10000 });
+   });
+
+   testWithAuth('Invalid URL param cipherarmor displays expected error', async ({ authFixture }) => {
+      const { page } = authFixture;
+      await authFixture.createTestUser(authFixture.memAuthenticator());
+      const cipherError = page.locator('div:has(> textarea#cipherInput) > .errorBox');
+
+      for (const armor of ['{"ct":123}', '{"ct":']) {
+         await page.goto(`/?cipherarmor=${encodeURIComponent(armor)}`);
+         await expect(cipherError).toBeVisible({ timeout: 10000 });
+      }
+   });
+
+   testWithAuth('a later loop rejects a password used in an earlier loop', async ({ authFixture }) => {
+      const { page } = authFixture;
+      const testUser = await authFixture.createTestUser(authFixture.memAuthenticator());
+      const heading = new RegExp(testUser.userName);
+      const loopPasswords = [PASSWORD, 'Bv4!tNe8@zYs1', 'Hq3%wJc6&mUd5'];
+      const loopPrompt = (loop: number) => async () => {
+         await expect(page.getByText(`loop ${loop} of 3`)).toBeVisible({ timeout: 10000 });
+      };
+
+      await page.getByRole('button', { name: 'Advanced Options' }).click();
+      await page.locator('input[name="loops"]').fill('3');
+      await page.keyboard.press('Tab');
+
+      const cipherInput = page.locator('textarea#cipherInput');
+      await page.locator('textarea#clearInput').fill('secret');
+      await page.getByRole('button', { name: 'Encrypt Text' }).click();
+      await fillPwdAndAccept(page, heading, loopPasswords[0], undefined, 'enc', loopPrompt(1));
+      await fillPwdAndAccept(page, heading, loopPasswords[1], undefined, 'enc', loopPrompt(2));
+
+      await loopPrompt(3)();
+      const passwordInput = page.locator('input#password');
+      await passwordInput.fill(loopPasswords[0]);
+      await page.getByRole('button', { name: 'Accept' }).click();
+      // A rejected password should keep the prompt open and return focus to the password field
+      await expect(passwordInput).toBeFocused();
+      await expect(page.getByText('loop 3 of 3')).toBeVisible();
+      await expect(cipherInput).toBeEmpty();
+
+      await fillPwdAndAccept(page, heading, loopPasswords[2], undefined, 'enc', loopPrompt(3));
+      await expect(cipherInput).not.toBeEmpty({ timeout: 10000 });
+   });
 });

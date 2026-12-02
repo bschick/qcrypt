@@ -105,7 +105,13 @@ export async function prfDecrypt(
 ): Promise<Uint8Array<ArrayBuffer>> {
    try {
       const keyProvider = new MasterKeyKeyProvider(prfKey, userId);
-      return await readStreamAll(await decryptStream(streamFromBase64(cipherText), keyProvider));
+      const clearStream = await decryptStream(streamFromBase64(cipherText), keyProvider);
+      const userCred = await readStreamAll(clearStream);
+      if (userCred.byteLength !== cc.USERCRED_BYTES) {
+         userCred.fill(0);
+         throw new Error(`invalid user credential length: ${userCred.byteLength}`);
+      }
+      return userCred;
    } finally {
       prfKey.fill(0);
    }

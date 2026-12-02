@@ -20,7 +20,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
 
-import { Entity, type EntityItem, type EntityRecord } from 'electrodb';
+import { Entity, Service, type EntityItem, type EntityRecord } from 'electrodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { CHALLENGE_TTL_SECS } from './consts';
 
@@ -207,6 +207,8 @@ export const Authenticators = new Entity(
       client,
    },
 );
+
+export const AccountService = new Service({ users: Users, authenticators: Authenticators });
 
 export const Invitables = new Entity(
    {

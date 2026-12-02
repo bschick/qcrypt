@@ -13,6 +13,7 @@ import {
    selectCipherFile,
    encryptToFile,
    decryptToFile,
+   clickFileMenuItem,
    type Authenticator,
    type CreatedTestUser,
    type FileAccess,
@@ -455,6 +456,15 @@ for (const prf of [true, false]) {
             await page.getByLabel('Cache Time (secs)').fill(String(seconds));
             await page.keyboard.press('Tab');
          };
+         // The loop count persists across page loads
+         const setLoops = async (loops: number) => {
+            await page.getByRole('button', { name: 'Advanced Options' }).click();
+            await page.locator('input[name="loops"]').fill(String(loops));
+            await page.keyboard.press('Tab');
+         };
+         const loopPrompt = (loop: number, loops: number) => async () => {
+            await expect(page.getByText(`loop ${loop} of ${loops}`)).toBeVisible({ timeout: 10000 });
+         };
 
          // Material's form field keeps the recovery words page reachable until 300 ms after it renders, and no person
          // saves the words that quickly
@@ -523,6 +533,59 @@ for (const prf of [true, false]) {
             await checkpoint(`after ${message.label} decryption`);
             await signOut(`${message.label} decryption`);
          }
+
+         // Each loop of a multi-loop encryption has its own password, and decryption asks for them from the last loop
+         // to the first
+         const loopPasswords = [newPassword(), newPassword()];
+         const loopedText = `heap scan looped ${randomBytes(6).toString('hex')}`;
+         tracker.add(
+            [
+               ...loopPasswords.map((password, index) => textSecret(`looped.loop${index + 1}Password`, password)),
+               textSecret('looped.clearText', loopedText),
+            ],
+            'gone',
+         );
+         const userHeading = new RegExp(user.userName);
+         await signIn(authenticator1);
+         await setLoops(2);
+         await page.locator('textarea#clearInput').fill(loopedText);
+         await page.getByRole('button', { name: 'Encrypt Text' }).click();
+         await fillPwdAndAccept(page, userHeading, loopPasswords[0], undefined, 'enc', loopPrompt(1, 2));
+         await fillPwdAndAccept(page, userHeading, loopPasswords[1], undefined, 'enc', loopPrompt(2, 2));
+         const cipherInput = page.locator('textarea#cipherInput');
+         await expect(cipherInput).not.toBeEmpty({ timeout: 10000 });
+         const loopedArmor = await cipherInput.inputValue();
+         await clearTextBoxes(page);
+         await checkpoint('after 2-loop encryption');
+         await signOut('2-loop encryption');
+
+         await signIn(authenticator1);
+         await page.locator('textarea#cipherInput').fill(loopedArmor);
+         await page.getByRole('button', { name: 'Decrypt Text' }).click();
+         await fillPwdAndAccept(page, userHeading, loopPasswords[1], undefined, 'dec', loopPrompt(2, 2));
+         await fillPwdAndAccept(page, userHeading, loopPasswords[0], undefined, 'dec', loopPrompt(1, 2));
+         const clearInput = page.locator('textarea#clearInput');
+         await expect(clearInput).not.toBeEmpty({ timeout: 10000 });
+         expect(await clearInput.inputValue()).toBe(loopedText);
+         await clearTextBoxes(page);
+         await checkpoint('after 2-loop decryption');
+         await signOut('2-loop decryption');
+
+         // Closing the second loop's password prompt cancels an encryption whose first password was already entered
+         const cancelledPassword = newPassword();
+         tracker.add([textSecret('cancelled.loop1Password', cancelledPassword)], 'gone');
+         await signIn(authenticator1);
+         await page.locator('textarea#clearInput').fill(loopedText);
+         await clickFileMenuItem(page, 'clear', 'Encrypt to File');
+         await fillPwdAndAccept(page, userHeading, cancelledPassword, undefined, 'enc', loopPrompt(1, 2));
+         await loopPrompt(2, 2)();
+         await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+         await expect(page.getByRole('dialog')).toBeHidden();
+         await clearTextBoxes(page);
+         await checkpoint('after cancelling a 2-loop encryption to file');
+         // Password caching below works only with a single loop
+         await setLoops(1);
+         await signOut('cancelling a 2-loop encryption to file');
 
          // The cipher info dialog decrypts and shows the hint without asking for the password
          const { message: infoMessage, armor: infoArmor } = hinted!;

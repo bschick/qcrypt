@@ -211,7 +211,7 @@ describe('AuthenticatorService', () => {
 
       // A real login first, so the relayed userCredEnc is one this device can decrypt
       // @ts-expect-error — exercising private path
-      await service._loginUser(sessionResponse, base64ToBytes(userCred));
+      await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
       const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
       sessionStorage.clear();
       service.logout(false);
@@ -244,7 +244,7 @@ describe('AuthenticatorService', () => {
       primeLocalStorage();
 
       // @ts-expect-error — exercising private path
-      await service._loginUser(sessionResponse, base64ToBytes(userCred));
+      await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
       const restoredState1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
       const userCredEnc1: string = restoredState1.userCredEnc;
       expect(userCredEnc1).toBeTruthy();
@@ -282,7 +282,7 @@ describe('AuthenticatorService', () => {
       // Step 1: invoke _loginUser directly to populate IndexedDB and write
       // a userCredEnc to sessionStorage.
       // @ts-expect-error — exercising private path
-      await service._loginUser(sessionResponse, base64ToBytes(userCred));
+      await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
 
       const restoredState1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
       const userCredEnc1: string = restoredState1.userCredEnc;
@@ -320,28 +320,100 @@ describe('AuthenticatorService', () => {
       expect(events).toEqual([AuthEvent.Login, AuthEvent.Logout, AuthEvent.Login]);
    });
 
-   it('restore fails when the server reports a pkId with no local key', async () => {
+   it('restore signs out without a halt when the server reports a different passkey than the session', async () => {
       primeLocalStorage();
 
       // @ts-expect-error — exercising private path
-      await service._loginUser(sessionResponse, base64ToBytes(userCred));
-      const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
-      sessionStorage.clear();
-      service.logout(false);
-
-      // The server reports a pkId this device has no keystore entry for, so the
-      // post-restore decrypt check fails and the session is not restored.
-      sessionResponse.pkId = bytesToBase64(getRandom(cc.PKID_MIN_BYTES));
-      peerResponder.setCredentialProvider(() => ({
-         pkId,
-         userCredEnc: phase1.userCredEnc,
-         userCredExpiry: peerExpiry,
-         version: phase1.version,
-      }));
+      await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+      let reply: object = sessionResponse;
+      fetchMock.mockImplementation(async () => ({ ok: true, json: async () => reply }));
 
       await service._restoreSession(loadCrypto);
+      expect(service.hasSession()).toBe(true);
 
+      // The reply carries another passkey's id, as it does after a sign-in in another tab
+      reply = { ...sessionResponse, pkId: bytesToBase64(getRandom(cc.PKID_MIN_BYTES)) };
+      await expect(service._restoreSession(loadCrypto)).rejects.toThrow();
+
+      expect(service.halted).toBe(false);
       expect(service.hasSession()).toBe(false);
+      // With no stored userCredEnc, the next restore uses the relay from another tab
+      expect(JSON.parse(sessionStorage.getItem('sessionstate')!).userCredEnc).toBeUndefined();
+      expect(localStorage.getItem('pkid')).toBe(pkId);
+   });
+
+   it('restore signs out without a halt when another tab signs in concurrently with the same passkey', async () => {
+      primeLocalStorage();
+      const keystoreSvc = TestBed.inject(KeystoreService);
+      const createSpy = vi.spyOn(keystoreSvc, 'create');
+
+      // @ts-expect-error — exercising private path
+      await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+      const slot = createSpy.mock.calls[0][0];
+      let signInElsewhere = false;
+      fetchMock.mockImplementation(async () => {
+         // The other tab's sign-in replaces the stored key while this request is in flight
+         if (signInElsewhere) {
+            await keystoreSvc.create(slot, pkId);
+         }
+         return { ok: true, json: async () => sessionResponse };
+      });
+
+      await service._restoreSession(loadCrypto);
+      expect(service.hasSession()).toBe(true);
+
+      signInElsewhere = true;
+      await service._restoreSession(loadCrypto);
+
+      expect(service.halted).toBe(false);
+      expect(service.hasSession()).toBe(false);
+   });
+
+   it('restore halts when the server reports a different user than the session', async () => {
+      primeLocalStorage();
+
+      // @ts-expect-error — exercising private path
+      await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+      let reply: object = sessionResponse;
+      fetchMock.mockImplementation(async () => ({ ok: true, json: async () => reply }));
+
+      await service._restoreSession(loadCrypto);
+      expect(service.hasSession()).toBe(true);
+      expect(service.halted).toBe(false);
+
+      reply = { ...sessionResponse, userId: bytesToBase64(getRandom(cc.USERID_BYTES)), userName: 'other-user' };
+      await expect(service._restoreSession(loadCrypto)).rejects.toThrow();
+
+      expect(service.halted).toBe(true);
+      expect(service.hasSession()).toBe(false);
+      expect(localStorage.getItem('userid')).toBe(userId);
+      expect(localStorage.getItem('username')).toBe('test-user');
+   });
+
+   it('restore halts when the server reports a different user and passkey than the session', async () => {
+      primeLocalStorage();
+
+      // @ts-expect-error — exercising private path
+      await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+      let reply: object = sessionResponse;
+      fetchMock.mockImplementation(async () => ({ ok: true, json: async () => reply }));
+
+      await service._restoreSession(loadCrypto);
+      expect(service.hasSession()).toBe(true);
+      expect(service.halted).toBe(false);
+
+      reply = {
+         ...sessionResponse,
+         userId: bytesToBase64(getRandom(cc.USERID_BYTES)),
+         userName: 'other-user',
+         pkId: bytesToBase64(getRandom(cc.PKID_MIN_BYTES)),
+      };
+      await expect(service._restoreSession(loadCrypto)).rejects.toThrow();
+
+      expect(service.halted).toBe(true);
+      expect(service.hasSession()).toBe(false);
+      expect(localStorage.getItem('userid')).toBe(userId);
+      expect(localStorage.getItem('pkid')).toBe(pkId);
    });
 
    it('no restore attempt without a potential session', async () => {
@@ -365,7 +437,7 @@ describe('AuthenticatorService', () => {
       async function login(prf: boolean, credB64: string): Promise<void> {
          const response = { ...sessionResponse, prf, userCred: credB64 };
          // @ts-expect-error — exercising private path
-         await service._loginUser(response, base64ToBytes(credB64));
+         await service._loginUser(response, base64ToBytes(credB64), { userId, pkId });
       }
 
       function readPin(): { prf: boolean; userCredPubKey: string } {
@@ -402,14 +474,29 @@ describe('AuthenticatorService', () => {
          expect(service.halted).toBe(true);
       });
 
+      it('fails without halting or overwriting when the stored account pin is malformed', async () => {
+         primeLocalStorage();
+         await login(false, userCred);
+         expect(service.halted).toBe(false);
+
+         for (const malformed of ['false', '0', '""', 'null', '{}', '[]', 'true', '"pin"']) {
+            localStorage.setItem(`${userId}accountpin`, malformed);
+            await expect(login(false, userCred)).rejects.toThrow();
+            expect(service.halted).toBe(false);
+            expect(localStorage.getItem(`${userId}accountpin`)).toBe(malformed);
+         }
+      });
+
       it('halts before adopting a credential offered by a downgraded response', async () => {
          primeLocalStorage();
          await login(true, userCred);
          expect(service.halted).toBe(false);
 
          const substitute = { ...sessionResponse, prf: false, userCred: bytesToBase64(getRandom(cc.USERCRED_BYTES)) };
-         // @ts-expect-error — exercising private path
-         await expect(service._resolveUserCred(substitute, null, untaggedHandle(userId))).rejects.toThrow();
+         await expect(
+            // @ts-expect-error — exercising private path
+            service._resolveUserCred(substitute, null, untaggedHandle(userId), { userId, pkId }),
+         ).rejects.toThrow();
          expect(service.halted).toBe(true);
       });
 
@@ -440,8 +527,9 @@ describe('AuthenticatorService', () => {
          await login(false, userCred);
 
          const response = { ...sessionResponse, prf: false, userCred };
+         const handle = createHandle(userId, base64ToBytes(userCred));
          // @ts-expect-error — exercising private path
-         const resolved = await service._resolveUserCred(response, null, createHandle(userId, base64ToBytes(userCred)));
+         const resolved = await service._resolveUserCred(response, null, handle, { userId, pkId });
          expect(bytesToBase64(resolved)).toBe(userCred);
          expect(service.halted).toBe(false);
       });
@@ -507,23 +595,31 @@ describe('AuthenticatorService', () => {
             json: async () => (url.pathname.endsWith('/recover3') ? startResp : sessionResponse),
          }));
 
+         const createSpy = vi.spyOn(navigator.credentials, 'create');
          await expect(service.recover3(recoveryWords)).rejects.toThrow();
          expect(service.halted).toBe(true);
+         expect(createSpy).not.toHaveBeenCalled();
          const paths = fetchMock.mock.calls.map((call) => (call[0] as URL).pathname);
          expect(paths.some((path) => path.endsWith('/recover3'))).toBe(true);
-         expect(paths.some((path) => path.endsWith('/recover/confirm'))).toBe(false);
+         expect(paths.some((path) => path.endsWith('/recover/confirm'))).toBe(true);
+         expect(paths.some((path) => path.endsWith('/recover/verify'))).toBe(false);
       });
 
-      it('fails without halting when the account mode is absent', async () => {
+      it('fails without halting when the account mode is absent or not a boolean', async () => {
          primeLocalStorage();
          await login(false, userCred);
          expect(service.halted).toBe(false);
 
          const noMode: Record<string, unknown> = { ...sessionResponse, userCred };
          delete noMode['prf'];
-         // @ts-expect-error — exercising private path
-         await expect(service._loginUser(noMode, base64ToBytes(userCred))).rejects.toThrow();
-         expect(service.halted).toBe(false);
+         const badModes = [null, 'true', 1].map((prf) => ({ ...sessionResponse, userCred, prf }));
+         const pin = localStorage.getItem(`${userId}accountpin`);
+         for (const reply of [noMode, ...badModes]) {
+            // @ts-expect-error — exercising private path
+            await expect(service._loginUser(reply, base64ToBytes(userCred), { userId, pkId })).rejects.toThrow();
+            expect(service.halted).toBe(false);
+            expect(localStorage.getItem(`${userId}accountpin`)).toBe(pin);
+         }
       });
    });
 
@@ -568,7 +664,7 @@ describe('AuthenticatorService', () => {
       beforeEach(async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
          vi.spyOn(service, 'reauthenticate').mockResolvedValue(service.getUserInfo());
       });
 
@@ -653,7 +749,7 @@ describe('AuthenticatorService', () => {
          primeLocalStorage();
          const prfSession = { ...sessionResponse, prf: true };
          // @ts-expect-error — exercising private path
-         await service._loginUser(prfSession, base64ToBytes(userCred));
+         await service._loginUser(prfSession, base64ToBytes(userCred), { userId, pkId });
          vi.spyOn(service, 'reauthenticate').mockResolvedValue(service.getUserInfo());
       });
 
@@ -746,7 +842,7 @@ describe('AuthenticatorService', () => {
       it('requires user verification to re-authenticate', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
          serveAuthOptions();
          const getSpy = vi.spyOn(navigator.credentials, 'get').mockRejectedValue(new Error('stopped'));
 
@@ -759,7 +855,7 @@ describe('AuthenticatorService', () => {
       it('refuses a user info response with a different account', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
 
          const refreshed = await service.refreshUserInfo();
          expect(refreshed.userId).toBe(userId);
@@ -882,6 +978,27 @@ describe('AuthenticatorService', () => {
          expect(service.halted).toBe(true);
       });
 
+      it('halts when sign-in reports no passkey', async () => {
+         let replyPkId: string | undefined = pkId;
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () =>
+               url.pathname.endsWith('/auth/options')
+                  ? { challenge: bytesToBase64(getRandom(api.CHALLENGE_BYTES)) }
+                  : { ...sessionResponse, pkId: replyPkId },
+         }));
+         vi.spyOn(navigator.credentials, 'get').mockResolvedValue(assertionForUser());
+
+         await service.createSession();
+         expect(service.hasSession()).toBe(true);
+         expect(service.halted).toBe(false);
+
+         service.logout(false);
+         replyPkId = undefined;
+         await expect(service.createSession()).rejects.toThrow();
+         expect(service.halted).toBe(true);
+      });
+
       it('halts when reauthentication returns an account other than the session', async () => {
          let accountUserId = userId;
          let accountUserCred = userCred;
@@ -906,6 +1023,24 @@ describe('AuthenticatorService', () => {
          accountUserCred = bytesToBase64(getRandom(cc.USERCRED_BYTES));
          await expect(service.reauthenticate()).rejects.toThrow();
          expect(service.halted).toBe(true);
+      });
+
+      it('wipes the PRF key when reauthentication returns an account other than the session', async () => {
+         primeLocalStorage();
+         // @ts-expect-error — exercising private path
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+         const accountUserId = otherUserId();
+         const prfKey = getRandom(32);
+         vi.spyOn(service, '_createSessionImpl').mockResolvedValue({
+            serverLoginUserInfo: sessionResponse,
+            prfKey,
+            userHandle: createHandle(accountUserId, getRandom(cc.USERCRED_BYTES)),
+            expected: { userId: accountUserId, pkId },
+         });
+
+         await expect(service.reauthenticate()).rejects.toThrow();
+         expect(service.halted).toBe(true);
+         expect(prfKey.every((byte) => byte === 0)).toBe(true);
       });
 
       it('halts when registration verify names a different user', async () => {
@@ -958,7 +1093,7 @@ describe('AuthenticatorService', () => {
       it('halts when add-passkey options name a different user', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
 
          let optionsUserId = userId;
          fetchMock.mockImplementation((url: URL) => ({
@@ -1051,6 +1186,183 @@ describe('AuthenticatorService', () => {
          expect(service.halted).toBe(true);
       });
 
+      it('halts before creating a passkey when a recovery link carries a different user credential', async () => {
+         primeLocalStorage();
+         // @ts-expect-error — exercising private path
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () => (url.pathname.endsWith('/recover') ? regOptions(userId) : sessionResponse),
+         }));
+         const createSpy = vi.spyOn(navigator.credentials, 'create').mockResolvedValue(attestation());
+
+         await service.recover(userId, userCred);
+         expect(service.halted).toBe(false);
+
+         createSpy.mockClear();
+         await expect(service.recover(userId, bytesToBase64(getRandom(cc.USERCRED_BYTES)))).rejects.toThrow();
+         expect(createSpy).not.toHaveBeenCalled();
+         expect(service.halted).toBe(true);
+      });
+
+      it('checks a recovery link against the pin when the link encodes the user id differently', async () => {
+         primeLocalStorage();
+         // @ts-expect-error — exercising private path
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () => (url.pathname.endsWith('/recover') ? regOptions(userId) : sessionResponse),
+         }));
+         const createSpy = vi.spyOn(navigator.credentials, 'create').mockResolvedValue(attestation());
+         // Decodes to the same bytes as userId
+         const respelledUserId = `${userId}==`;
+
+         await service.recover(respelledUserId, userCred);
+         expect(service.userId).toBe(userId);
+         expect(service.halted).toBe(false);
+
+         createSpy.mockClear();
+         await expect(service.recover(respelledUserId, bytesToBase64(getRandom(cc.USERCRED_BYTES)))).rejects.toThrow();
+         expect(createSpy).not.toHaveBeenCalled();
+         expect(service.halted).toBe(true);
+      });
+
+      it('halts before creating a passkey when a recovery link opens on a browser with a PRF pin', async () => {
+         primeLocalStorage();
+         // @ts-expect-error — exercising private path
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () => (url.pathname.endsWith('/recover') ? regOptions(userId) : sessionResponse),
+         }));
+         const createSpy = vi.spyOn(navigator.credentials, 'create').mockResolvedValue(attestation());
+
+         await service.recover(userId, userCred);
+         expect(service.halted).toBe(false);
+
+         // The account gains PRF, and a recovery link runs only in no-PRF mode
+         // @ts-expect-error — exercising private path
+         await service._loginUser({ ...sessionResponse, prf: true }, base64ToBytes(userCred), { userId, pkId });
+         createSpy.mockClear();
+         await expect(service.recover(userId, userCred)).rejects.toThrow();
+         expect(createSpy).not.toHaveBeenCalled();
+         expect(service.halted).toBe(true);
+      });
+
+      it('runs a recovery link in no-PRF mode when the reply reports PRF', async () => {
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () =>
+               url.pathname.endsWith('/recover') ? { ...regOptions(userId), prf: true } : sessionResponse,
+         }));
+         vi.spyOn(navigator.credentials, 'create').mockResolvedValue(attestation(getRandom(cc.KEY_BYTES)));
+
+         await service.recover(userId, userCred);
+         expect(service.halted).toBe(false);
+         expect(service.prf).toBe(false);
+      });
+
+      it('leaves no pin when the passkey ceremony of a recovery link is cancelled', async () => {
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () => (url.pathname.endsWith('/recover') ? regOptions(userId) : sessionResponse),
+         }));
+         const createSpy = vi
+            .spyOn(navigator.credentials, 'create')
+            .mockRejectedValueOnce(new DOMException('cancelled', 'NotAllowedError'))
+            .mockResolvedValue(attestation());
+
+         await expect(service.recover(userId, userCred)).rejects.toThrow();
+         expect(service.halted).toBe(false);
+         expect(localStorage.getItem(`${userId}accountpin`)).toBeNull();
+
+         await service.recover(userId, userCred);
+         expect(createSpy).toHaveBeenCalledTimes(2);
+         expect(localStorage.getItem(`${userId}accountpin`)).not.toBeNull();
+      });
+
+      it('leaves no pin when the passkey ceremony of a recovery is cancelled', async () => {
+         const recoveryWords = entropyToMnemonic(api.recoverySecret(getRandom(api.RECOVERYID_BYTES), userId), wordlist);
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () => {
+               if (url.pathname.endsWith('/recover3')) {
+                  return { prf: false, challenge: bytesToBase64(getRandom(api.CHALLENGE_BYTES)), userCred };
+               }
+               return url.pathname.endsWith('/recover/confirm') ? regOptions(userId) : sessionResponse;
+            },
+         }));
+         const createSpy = vi
+            .spyOn(navigator.credentials, 'create')
+            .mockRejectedValueOnce(new DOMException('cancelled', 'NotAllowedError'))
+            .mockResolvedValue(attestation());
+
+         await expect(service.recover3(recoveryWords)).rejects.toThrow();
+         expect(service.halted).toBe(false);
+         const paths = fetchMock.mock.calls.map((call) => (call[0] as URL).pathname);
+         expect(paths.some((path) => path.endsWith('/recover/confirm'))).toBe(true);
+         expect(localStorage.getItem(`${userId}accountpin`)).toBeNull();
+
+         await service.recover3(recoveryWords);
+         expect(createSpy).toHaveBeenCalledTimes(2);
+         expect(localStorage.getItem(`${userId}accountpin`)).not.toBeNull();
+      });
+
+      it('halts when recovery verify reports no-PRF for a recovery that started in PRF mode', async () => {
+         const { recoverySecret, recoveryWords } = newRecovery(userId, base64ToBytes(userCred));
+         let verifyPrf = true;
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () => {
+               if (url.pathname.endsWith('/recover3')) {
+                  return {
+                     prf: true,
+                     challenge: bytesToBase64(getRandom(api.CHALLENGE_BYTES)),
+                     userCredEnc: await prfEncrypt(base64ToBytes(userCred), recoverySecret.slice(), userId),
+                  };
+               }
+               return url.pathname.endsWith('/recover/confirm')
+                  ? regOptions(userId)
+                  : { ...sessionResponse, prf: verifyPrf };
+            },
+         }));
+         const createSpy = vi
+            .spyOn(navigator.credentials, 'create')
+            .mockResolvedValue(attestation(getRandom(cc.KEY_BYTES)));
+
+         await service.recover3(recoveryWords);
+         expect(service.halted).toBe(false);
+
+         localStorage.removeItem(`${userId}accountpin`);
+         verifyPrf = false;
+         createSpy.mockClear();
+         await expect(service.recover3(recoveryWords)).rejects.toThrow();
+         expect(createSpy).toHaveBeenCalledTimes(1);
+         expect(service.halted).toBe(true);
+         expect(localStorage.getItem(`${userId}accountpin`)).toBeNull();
+      });
+
+      it('halts when recovery verify reports PRF for a recovery that started in no-PRF mode', async () => {
+         let verifyPrf = false;
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () =>
+               url.pathname.endsWith('/recover') ? regOptions(userId) : { ...sessionResponse, prf: verifyPrf },
+         }));
+         const createSpy = vi.spyOn(navigator.credentials, 'create').mockResolvedValue(attestation());
+
+         await service.recover(userId, userCred);
+         expect(service.halted).toBe(false);
+
+         localStorage.removeItem(`${userId}accountpin`);
+         verifyPrf = true;
+         createSpy.mockClear();
+         await expect(service.recover(userId, userCred)).rejects.toThrow();
+         expect(createSpy).toHaveBeenCalledTimes(1);
+         expect(service.halted).toBe(true);
+         expect(localStorage.getItem(`${userId}accountpin`)).toBeNull();
+      });
+
       function registeredHandle(options: CredentialCreationOptions): string {
          return bytesToBase64(new Uint8Array(options.publicKey!.user.id as ArrayBuffer));
       }
@@ -1099,7 +1411,7 @@ describe('AuthenticatorService', () => {
       it('registers an added passkey with a tagged handle', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
 
          fetchMock.mockImplementation((url: URL) => ({
             ok: true,
@@ -1449,7 +1761,7 @@ describe('AuthenticatorService', () => {
       it('login with higher version and matching pkId adopts via relay', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
          const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
 
          const signals = stubSignals();
@@ -1483,10 +1795,129 @@ describe('AuthenticatorService', () => {
          expect(signals.signalAllAcceptedCredentials).not.toHaveBeenCalled();
       });
 
+      // Returns before the second adoption finishes, so callers wait for its outcome
+      async function adoptPeerLogins(otherReply: object): Promise<{ events: AuthEvent[]; secondVersion: number }> {
+         primeLocalStorage();
+         // @ts-expect-error — exercising private path
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+         const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
+         const peerLogin = (version: number) => ({
+            pkId,
+            userCredEnc: phase1.userCredEnc,
+            userCredExpiry: peerExpiry,
+            version,
+         });
+         const events: AuthEvent[] = [];
+         service.on(allAuthEvents).subscribe((ed) => events.push(ed.event));
+         let reply: object = sessionResponse;
+         fetchMock.mockImplementation(async () => ({ ok: true, json: async () => reply }));
+
+         peerResponder.sendLogin(peerLogin(phase1.version + 1));
+         await vi.waitFor(() => expect(events).toEqual([AuthEvent.Login]), { timeout: 5000 });
+         expect(service.halted).toBe(false);
+
+         reply = otherReply;
+         peerResponder.sendLogin(peerLogin(phase1.version + 2));
+         return { events, secondVersion: phase1.version + 2 };
+      }
+
+      it('login adoption succeeds again when the server reports the same user and passkey', async () => {
+         const { events, secondVersion } = await adoptPeerLogins(sessionResponse);
+
+         await vi.waitFor(() => expect(events).toEqual([AuthEvent.Login, AuthEvent.Login]), { timeout: 5000 });
+         expect(service.halted).toBe(false);
+         expect(service.hasSession()).toBe(true);
+         expect(service.userId).toBe(userId);
+         expect(service.pkId).toBe(pkId);
+         expect(JSON.parse(sessionStorage.getItem('sessionstate')!).version).toBe(secondVersion);
+      });
+
+      it('login adoption halts when the server reports a different user', async () => {
+         await adoptPeerLogins({
+            ...sessionResponse,
+            userId: bytesToBase64(getRandom(cc.USERID_BYTES)),
+            userName: 'other-user',
+         });
+
+         await vi.waitFor(() => expect(service.halted).toBe(true), { timeout: 5000 });
+         expect(service.hasSession()).toBe(false);
+         expect(localStorage.getItem('userid')).toBe(userId);
+         expect(localStorage.getItem('username')).toBe('test-user');
+      });
+
+      it('login adoption halts when the server reports a different user and passkey', async () => {
+         await adoptPeerLogins({
+            ...sessionResponse,
+            userId: bytesToBase64(getRandom(cc.USERID_BYTES)),
+            userName: 'other-user',
+            pkId: bytesToBase64(getRandom(cc.PKID_MIN_BYTES)),
+         });
+
+         await vi.waitFor(() => expect(service.halted).toBe(true), { timeout: 5000 });
+         expect(service.hasSession()).toBe(false);
+         expect(localStorage.getItem('userid')).toBe(userId);
+         expect(localStorage.getItem('pkid')).toBe(pkId);
+      });
+
+      it('login adoption keeps the current session when the server reports a different passkey', async () => {
+         const { events } = await adoptPeerLogins({
+            ...sessionResponse,
+            pkId: bytesToBase64(getRandom(cc.PKID_MIN_BYTES)),
+         });
+         // The failed adoption is reported only to the console
+         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+         await vi.waitFor(() => expect(errorSpy).toHaveBeenCalled(), { timeout: 5000 });
+         expect(service.halted).toBe(false);
+         expect(service.hasSession()).toBe(true);
+         expect(service.pkId).toBe(pkId);
+         expect(events).toEqual([AuthEvent.Login]);
+         expect(localStorage.getItem('pkid')).toBe(pkId);
+      });
+
+      it('login adoption does not sign a tab back in after it signs out during the adoption', async () => {
+         primeLocalStorage();
+         // @ts-expect-error — exercising private path
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+         const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
+         let releaseReply!: () => void;
+         const replyHeld = new Promise<void>((resolve) => {
+            releaseReply = resolve;
+         });
+         fetchMock.mockImplementation(async () => {
+            await replyHeld;
+            return { ok: true, json: async () => sessionResponse };
+         });
+
+         peerResponder.sendLogin({
+            pkId,
+            userCredEnc: phase1.userCredEnc,
+            userCredExpiry: peerExpiry,
+            version: phase1.version + 1,
+         });
+         await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled(), { timeout: 5000 });
+         service.logout(false);
+         // The failed adoption is reported only to the console
+         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+         releaseReply();
+
+         await vi.waitFor(() => expect(errorSpy).toHaveBeenCalled(), { timeout: 5000 });
+         expect(service.hasSession()).toBe(false);
+         expect(service.halted).toBe(false);
+      });
+
+      it('login adoption signs out without a halt when the server reports the session unverified', async () => {
+         const { events } = await adoptPeerLogins({ verified: false });
+
+         await vi.waitFor(() => expect(events).toEqual([AuthEvent.Login, AuthEvent.Logout]), { timeout: 5000 });
+         expect(service.hasSession()).toBe(false);
+         expect(service.halted).toBe(false);
+      });
+
       it('login with lower-or-equal version is ignored', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
          const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
 
          fetchMock.mockClear();
@@ -1512,7 +1943,7 @@ describe('AuthenticatorService', () => {
       it('login with unknown pkId for same user emits logout', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
          const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
          const strangerPkId = bytesToBase64(getRandom(cc.PKID_MIN_BYTES));
          const events: AuthEvent[] = [];
@@ -1532,7 +1963,7 @@ describe('AuthenticatorService', () => {
       it('login with unknown pkId for a different user emits forget', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
          const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
          const strangerPkId = bytesToBase64(getRandom(cc.PKID_MIN_BYTES));
          const events: AuthEvent[] = [];
@@ -1555,7 +1986,7 @@ describe('AuthenticatorService', () => {
       it('logout with version >= local triggers logout', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
          const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
          const events: AuthEvent[] = [];
          service.on(allAuthEvents).subscribe((ed) => events.push(ed.event));
@@ -1569,7 +2000,7 @@ describe('AuthenticatorService', () => {
       it('logout with version < local is ignored', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
          const phase1 = JSON.parse(sessionStorage.getItem('sessionstate')!);
          const events: AuthEvent[] = [];
          service.on(allAuthEvents).subscribe((ed) => events.push(ed.event));
@@ -1586,7 +2017,7 @@ describe('AuthenticatorService', () => {
       it('forget triggers local forget', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
          expect(service.hasSession()).toBe(true);
          const events: AuthEvent[] = [];
          service.on(allAuthEvents).subscribe((ed) => events.push(ed.event));
@@ -1605,7 +2036,7 @@ describe('AuthenticatorService', () => {
       it('userInfoChanged for matching pkId triggers refreshUserInfo', async () => {
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(sessionResponse, base64ToBytes(userCred));
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
 
          const signals = stubSignals();
          fetchMock.mockClear();
@@ -1768,7 +2199,7 @@ describe('AuthenticatorService', () => {
 
          primeLocalStorage();
          // @ts-expect-error — exercising private path
-         await service._loginUser(withPasskeys(pkId, otherPkId), base64ToBytes(userCred));
+         await service._loginUser(withPasskeys(pkId, otherPkId), base64ToBytes(userCred), { userId, pkId });
 
          // The passkey ceremony cannot run here, so stand in for the new passkey
          const regResponse = {
@@ -1790,6 +2221,7 @@ describe('AuthenticatorService', () => {
             serverLoginUserInfo: withPasskeys(pkId, newPkId),
             prfKey: null,
             userHandle: createHandle(userId, base64ToBytes(userCred)),
+            expected: { userId, pkId },
          });
 
          await service.createSession(userId);
@@ -1868,7 +2300,10 @@ describe('AuthenticatorService', () => {
 
       it('a passkey without PRF on a PRF account is signaled as unknown', async () => {
          // @ts-expect-error — exercising private path
-         await service._loginUser({ ...withPasskeys(pkId, otherPkId), prf: true }, base64ToBytes(userCred));
+         await service._loginUser({ ...withPasskeys(pkId, otherPkId), prf: true }, base64ToBytes(userCred), {
+            userId,
+            pkId,
+         });
 
          fetchMock.mockResolvedValueOnce({
             ok: true,
