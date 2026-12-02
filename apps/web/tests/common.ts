@@ -702,6 +702,8 @@ export const testWithAuth = test.extend<{ authFixture: AuthFixture }>({
 export async function toggleCredentials(page: Page): Promise<void> {
    await page.getByRole('button', { name: 'Passkey information' }).click();
    await expect(page.locator('table.credtable tbody tr').first()).toBeVisible();
+   // The sidenav finishes opening by focusing Refresh, which would interrupt typing started before then
+   await expect(page.locator('mat-sidenav').getByRole('button', { name: 'Refresh' })).toBeFocused();
 }
 
 // Opens the credentials sidenav unless it is already open, where a toggle would close it.
