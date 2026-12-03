@@ -149,6 +149,9 @@ describe('AuthenticatorService', () => {
    });
 
    afterEach(async () => {
+      // A global logout can send its DELETE /session after the test ends. Waiting for it here keeps that
+      // request on this test's fetch mock instead of the next test's mock or the real fetch.
+      await service.logoutResult();
       peerResponder.close();
       TestBed.inject(BroadcastService).close();
       window.fetch = originalFetch;
