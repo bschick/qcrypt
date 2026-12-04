@@ -255,10 +255,9 @@ async function _patchUserRecord(
       patch = patch.add({ authCount: 1 });
    }
    if (matchSession) {
-      patch = patch.where(
-         (attr, op) =>
-            `${op.eq(attr.lastCredentialId, user.lastCredentialId!)} AND ${op.eq(attr.authCount, user.authCount)}`,
-      );
+      patch = patch
+         .where((attr, op) => op.eq(attr.lastCredentialId, user.lastCredentialId!))
+         .where((attr, op) => op.eq(attr.authCount, user.authCount));
    }
    const patched = await patch
       .go({ response: 'all_new', returnOnConditionCheckFailure: true })
@@ -474,11 +473,10 @@ async function postPasskeyVerify(httpDetails: HttpDetails, verifiedUser: Verifie
       throw new ParamError(`unexpected passkey userCred ciphertext ${verifiedUser.userId}`);
    }
 
-   const auth = await _createAuthenticator(
+   const auth = await _addAuthenticator(
       httpDetails,
       verifiedUser,
       buildChallenge(addVerifyRequest.challenge, { purpose: 'add', user: verifiedUser }),
-      true,
    );
 
    // force consistent read to capture recent create authenticator
@@ -540,7 +538,7 @@ async function postRegVerify(httpDetails: HttpDetails, unverifiedUser: Unverifie
       regVerifyRequest.recoverySignature,
    );
 
-   const auth = await _createAuthenticator(
+   const auth = await _createFirstAuthenticator(
       httpDetails,
       unverifiedUser,
       buildChallenge(regVerifyRequest.challenge, { purpose: 'reg', user: unverifiedUser }),
@@ -617,8 +615,6 @@ async function postRegVerify(httpDetails: HttpDetails, unverifiedUser: Unverifie
          userCredEncOld: userCredEncBackup,
          userCredPubKey,
          recoveryPubKey,
-         lastCredentialId: auth.credentialId,
-         authCount: 1,
       })
       .remove(['expiresAt'])
       .go();
@@ -628,8 +624,6 @@ async function postRegVerify(httpDetails: HttpDetails, unverifiedUser: Unverifie
    unverifiedUser.userCredEnc = userCredEnc;
    unverifiedUser.userCredPubKey = userCredPubKey;
    unverifiedUser.recoveryPubKey = recoveryPubKey;
-   unverifiedUser.lastCredentialId = auth.credentialId;
-   unverifiedUser.authCount = 1;
 
    // should now be verified
    const verifiedUser = checkVerified(unverifiedUser, auth.userId);
@@ -663,13 +657,11 @@ async function postRecoverVerify(httpDetails: HttpDetails, unverifiedUser: Unver
       throw new ParamError(`unexpected passkey userCred ciphertext ${unverifiedUser.userId}`);
    }
 
-   const auth = await _createAuthenticator(
+   const auth = await _createFirstAuthenticator(
       httpDetails,
       unverifiedUser,
       buildChallenge(recoverVerifyRequest.challenge, { purpose: 'recover', user: unverifiedUser }),
    );
-
-   await _setLastCredential(unverifiedUser, auth.credentialId);
 
    const verifiedUser = checkVerified(unverifiedUser, auth.userId);
 
@@ -689,11 +681,10 @@ async function postRecoverVerify(httpDetails: HttpDetails, unverifiedUser: Unver
    };
 }
 
-async function _createAuthenticator(
+async function _verifyRegistration(
    httpDetails: HttpDetails,
    unverifiedUser: UnverifiedUserItem,
    check: Challenge,
-   matchSession = false,
 ): Promise<AuthItem> {
    const { rpID, rpOrigin } = httpDetails;
    const passkeyVerifyRequest = httpDetails.body as api.PasskeyVerifyRequest;
@@ -735,7 +726,6 @@ async function _createAuthenticator(
 
    const { aaguid, credential, attestationObject, userVerified, credentialDeviceType, credentialBackedUp, origin } =
       verification.registrationInfo!;
-
    const { id, publicKey } = credential;
 
    const aaguidDetails = await AAGUIDs.get({
@@ -743,7 +733,6 @@ async function _createAuthenticator(
    }).go();
 
    let description = 'Passkey';
-
    if (aaguidDetails?.data) {
       description = aaguidDetails.data.name ?? 'Passkey';
       description = description.slice(0, cc.DESC_MAX_LEN);
@@ -751,8 +740,7 @@ async function _createAuthenticator(
       console.error('aaguid not found:', JSON.stringify(aaguid));
    }
 
-   // SimpleWebAuthen renamed these to WebAuthnCredential, now we have a missmatch
-   const auth: AuthItem = {
+   return {
       userId: unverifiedUser.userId,
       description,
       credentialId: id,
@@ -766,36 +754,76 @@ async function _createAuthenticator(
       aaguid,
       attestationObject: base64UrlEncode(attestationObject),
    };
+}
+
+// Creates the account's first authenticator and sets user's lastCredentialId.
+// Throws AuthError if a session started after unverifiedUser was read.
+async function _createFirstAuthenticator(
+   httpDetails: HttpDetails,
+   unverifiedUser: UnverifiedUserItem,
+   check: Challenge,
+): Promise<AuthItem> {
+   const auth = await _verifyRegistration(httpDetails, unverifiedUser, check);
 
    let created = false;
    for (let attempt = 0; !created && attempt < cc.RETRIES; attempt++) {
-      // Passkeys state is checked to ensure the session and count are unchanged between
-      // this read and the update transaction to prevent races with concurrent actions.
       const { passkeySetVersion, authCount, lastCredentialId } = await _getPasskeysState(unverifiedUser.userId);
-      if (
-         matchSession &&
-         (lastCredentialId !== unverifiedUser.lastCredentialId || authCount !== unverifiedUser.authCount)
-      ) {
+      if (lastCredentialId || authCount !== unverifiedUser.authCount) {
          throw new AuthError();
       }
-
-      // Consistent so the list matches recently registered passkeys
-      const auths = await Authenticators.query
-         .byUserId({
-            userId: unverifiedUser.userId,
-         })
-         .go({ consistent: true, attributes: ['credentialId'] });
-
-      // TODO: consider optimizing with a count on Users
-      if (auths.data.length >= api.MAX_PASSKEYS) {
-         throw new ParamError(`passkey limit reached for ${unverifiedUser.userId}`);
-      }
+      await _checkAuthenticatorLimit(unverifiedUser.userId, 1);
 
       const result = await AccountService.transaction
          .write(({ users, authenticators }) => [
             authenticators.create(auth).commit(),
             users
                .patch({ userId: unverifiedUser.userId })
+               .set({ lastCredentialId: auth.credentialId })
+               .add({ authCount: 1, passkeySetVersion: 1 })
+               .where((attr, op) => `(${op.notExists(attr.lastCredentialId)} OR ${op.eq(attr.lastCredentialId, '')})`)
+               .where((attr, op) => op.eq(attr.authCount, authCount))
+               .where((attr, op) => op.eq(attr.passkeySetVersion, passkeySetVersion))
+               .commit(),
+         ])
+         .go();
+
+      created = !result.canceled;
+      if (!created) {
+         const [passkeyResult, usersResult] = result.data;
+         await _passkeyCreateWait(passkeyResult.code, usersResult.code);
+      }
+   }
+
+   if (!created) {
+      throw new TransactionError();
+   }
+   unverifiedUser.lastCredentialId = auth.credentialId;
+   unverifiedUser.authCount += 1;
+   return auth;
+}
+
+async function _addAuthenticator(
+   httpDetails: HttpDetails,
+   verifiedUser: VerifiedUserItem,
+   check: Challenge,
+): Promise<AuthItem> {
+   const auth = await _verifyRegistration(httpDetails, verifiedUser, check);
+
+   let created = false;
+   for (let attempt = 0; !created && attempt < cc.RETRIES; attempt++) {
+      // Passkeys state is checked to ensure the session and count are unchanged between
+      // this read and the update transaction to prevent races with concurrent actions.
+      const { passkeySetVersion, authCount, lastCredentialId } = await _getPasskeysState(verifiedUser.userId);
+      if (lastCredentialId !== verifiedUser.lastCredentialId || authCount !== verifiedUser.authCount) {
+         throw new AuthError();
+      }
+      await _checkAuthenticatorLimit(verifiedUser.userId);
+
+      const result = await AccountService.transaction
+         .write(({ users, authenticators }) => [
+            authenticators.create(auth).commit(),
+            users
+               .patch({ userId: verifiedUser.userId })
                .add({ passkeySetVersion: 1 })
                .where((attr, op) => op.eq(attr.passkeySetVersion, passkeySetVersion))
                .commit(),
@@ -805,13 +833,7 @@ async function _createAuthenticator(
       created = !result.canceled;
       if (!created) {
          const [passkeyResult, usersResult] = result.data;
-         const versionMoved = passkeyResult.code === 'None' && usersResult.code === 'ConditionalCheckFailed';
-         const conflict = passkeyResult.code === 'TransactionConflict' || usersResult.code === 'TransactionConflict';
-         if (versionMoved || conflict) {
-            await setTimeout(randomInt(5, 25));
-         } else {
-            throw new Error(`passkey create failed: ${passkeyResult.code}, ${usersResult.code}`);
-         }
+         await _passkeyCreateWait(passkeyResult.code, usersResult.code);
       }
    }
 
@@ -819,6 +841,30 @@ async function _createAuthenticator(
       throw new TransactionError();
    }
    return auth;
+}
+
+async function _checkAuthenticatorLimit(userId: string, max: number = api.MAX_PASSKEYS): Promise<void> {
+   // Consistent so the list matches recently registered passkeys
+   const auths = await Authenticators.query
+      .byUserId({
+         userId,
+      })
+      .go({ consistent: true, attributes: ['credentialId'] });
+
+   // TODO: consider optimizing with a count on Users
+   if (auths.data.length >= max) {
+      throw new ParamError(`passkey limit reached for ${userId}`);
+   }
+}
+
+async function _passkeyCreateWait(passkeyCode: string, usersCode: string): Promise<void> {
+   const conditionFailed = passkeyCode === 'None' && usersCode === 'ConditionalCheckFailed';
+   const conflict = passkeyCode === 'TransactionConflict' || usersCode === 'TransactionConflict';
+   if (conditionFailed || conflict) {
+      await setTimeout(randomInt(5, 25));
+   } else {
+      throw new Error(`passkey create failed: ${passkeyCode}, ${usersCode}`);
+   }
 }
 
 // Dummy allowCredentials list for unknown/invalid userIds to defeat
@@ -1339,10 +1385,8 @@ async function deleteAllAuthenticators(verifiedUser: VerifiedUserItem, recovery:
                .patch({ userId: verifiedUser.userId })
                .set({ lastCredentialId: '' })
                .add({ authCount: 1, passkeySetVersion: 1, recovered: recovery ? 1 : 0 })
-               .where(
-                  (attr, op) =>
-                     `${op.eq(attr.authCount, authCount)} AND ${op.eq(attr.passkeySetVersion, passkeySetVersion)}`,
-               )
+               .where((attr, op) => op.eq(attr.authCount, authCount))
+               .where((attr, op) => op.eq(attr.passkeySetVersion, passkeySetVersion))
                .commit(),
          ])
          .go();
@@ -1490,10 +1534,8 @@ async function deletePasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUse
             .patch({ userId: verifiedUser.userId })
             .set({ lastCredentialId, authCount })
             .add({ passkeySetVersion: 1 })
-            .where(
-               (attr, op) =>
-                  `${op.eq(attr.lastCredentialId, verifiedUser.lastCredentialId!)} AND ${op.eq(attr.authCount, verifiedUser.authCount)}`,
-            )
+            .where((attr, op) => op.eq(attr.lastCredentialId, verifiedUser.lastCredentialId!))
+            .where((attr, op) => op.eq(attr.authCount, verifiedUser.authCount))
             .commit(),
       ])
       .go();

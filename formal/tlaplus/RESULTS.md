@@ -7,8 +7,9 @@ is the behavior its property names. Witnesses are invariants that are expected t
 their counterexamples show the behavior the proofs are about is reachable. Each variant's
 constants and expected outcomes are in the `VARIANTS` block of its model.
 
-All 16 variants pass. The whole run takes about 3.5 minutes with two TLC workers; no single TLC
-run exceeds 350,000 distinct states or 35 s. Apart from the `-stale` variants of `State.tla`,
+All 17 variants pass. The whole run takes about 7 minutes with two TLC workers. The largest
+single TLC run reaches 2.9 million distinct states, in `conditional-two-recoveries-split-verify`,
+which takes about 100 s in all. Apart from the `-stale` variants of `State.tla`,
 every outcome below is the same with `STALE_WINDOW = 0`, consistent reads only, because a stale
 verifyCookie read of an older Users value produces the same state as a read taken before the
 later writes. A stale passkey lookup has no such equivalent, which is what the `-stale` variants
@@ -56,9 +57,10 @@ the other fail, and every property holds without a per-request lookup.
 ## State model (`State.tla`)
 
 Sign-in, logout, add passkey, replace recovery words, delete passkey with the last-passkey user
-delete, recover3, confirm, recover/verify, and one consistent observer per token. Each variant
-activates the handlers its properties need. The handler set `recovery` below is sign-in, add
-passkey, replace words, recover3, confirm, recover/verify and all three observers.
+delete, recover3, confirm, recover/verify, and one consistent observer per token. Confirm and
+recover/verify consume their challenge against the router's Users read, made before the handler
+runs. Each variant activates the handlers its properties need. The handler set `recovery` below
+is sign-in, add passkey, replace words, recover3, confirm, recover/verify and all three observers.
 
 | Variant | Handlers | Switches | What it models |
 |---|---|---|---|
@@ -67,27 +69,29 @@ passkey, replace words, recover3, confirm, recover/verify and all three observer
 | `unconditional-two-recoveries` | replace, two recover3, two confirm, recover/verify, two observers | — | the same, with two recoveries |
 | `conditional-session` | as `unconditional-session` | COND_WRITES, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP, FRESH_CONSISTENT | the server code |
 | `conditional-session-stale` | as `unconditional-session` | as `conditional-session` without FRESH_CONSISTENT | the server code with every cookie's reads eventually consistent |
-| `conditional-two-recoveries` | as `unconditional-two-recoveries` | as `conditional-session` | the server code |
+| `conditional-two-recoveries` | as `unconditional-two-recoveries`, with two recover/verify | as `conditional-session`, plus VERIFY_TX | the server code |
+| `conditional-two-recoveries-split-verify` | as `conditional-two-recoveries` | as `conditional-session` | the server code with recover/verify's create and session write as two writes, the second unconditional |
 | `versioned-sweep-create-version` | `recovery` | VERSION_SWEEP, CREATE_VERSION | the versioned sweep and versioned create with no session conditions |
 | `conditional-writes` | `recovery` | COND_WRITES | session conditions on the add-passkey create, the replace write and the passkey delete |
 | `conditional-writes-block-signin` | `recovery` | COND_WRITES, BLOCK_SIGNIN | plus sign-in refused while a recovery is in progress |
 | `versioned-sweep` | `recovery` | VERSION_SWEEP | a passkey version on Users bumped by every create and delete; confirm's delete-all retried until its session-clearing write finds the version and authCount it read |
-| `versioned-sweep-conditional-writes` | `recovery` | as `conditional-session` | the server code |
-| `versioned-sweep-conditional-writes-stale` | `recovery` | as `conditional-session-stale` | the server code with every cookie's reads eventually consistent |
+| `versioned-sweep-conditional-writes` | `recovery` | as `conditional-session`, plus VERIFY_TX | the server code |
+| `versioned-sweep-conditional-writes-stale` | `recovery` | as `conditional-session-stale`, plus VERIFY_TX | the server code with every cookie's reads eventually consistent |
 
 | ID | Property | Holds in | Violated in |
 |---|---|---|---|
 | sanity | At most one cookie matches the Users record | all | — |
 | S-L1 | The cookie that performed a logout never verifies again | the three session variants | — |
 | S-R1 | Once a confirm has deleted the passkeys, no session on one of them verifies; holds by construction, since the observer's lookup requires the session's passkey | every `recovery` variant | — |
-| S-B1, S-B2 | A confirm or recover challenge is consumed only if the Users record was not written between its store and its consumption | every variant that runs recovery | — |
-| S-B3 | A recovery does not complete once a later recover3 has been accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`, harmless, see below |
-| S-W1 | A recovery started with the old words does not complete after a replace made by a session whose passkey it evicted | every variant with COND_WRITES, except `versioned-sweep-conditional-writes-stale` | `unconditional-recovery`, `unconditional-two-recoveries`, `versioned-sweep`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes-stale` |
+| S-B1, S-B2 | A confirm or recover challenge is consumed only by a request whose Users read found the record unwritten since the challenge was stored | every variant that runs recovery | — |
+| S-B3 | A recovery does not complete once a later recover3 has been accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`, see below |
+| S-R3 | A recover/verify creates its passkey and starts its session only while its own recovery's delete-all is the latest one committed | `conditional-two-recoveries` | `conditional-two-recoveries-split-verify` |
+| S-W1 | Once a replace of the words commits, a recovery that accepted the replaced words creates no passkey and starts no session, unless the replace was made through that recovery's own new passkey | every variant with COND_WRITES that runs recovery, except `conditional-two-recoveries-split-verify` | `unconditional-recovery`, `unconditional-two-recoveries`, `versioned-sweep`, `versioned-sweep-create-version`, `conditional-two-recoveries-split-verify` |
 | S-W2 | Old words are not accepted after a replace | every `recovery` variant | — |
-| S-R2 | When a recovery completes, no passkey added by a session whose passkey it evicted remains | `conditional-writes-block-signin`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `versioned-sweep-conditional-writes-stale` |
-| S-X1 | verifyCookie never accepts a cookie issued for a passkey that was already deleted | `conditional-session`, `versioned-sweep-conditional-writes`, `conditional-two-recoveries` | `conditional-session-stale`, `versioned-sweep-conditional-writes-stale` |
+| S-R2 | When a recovery completes, no passkey added by a session whose passkey it evicted remains | `conditional-writes-block-signin`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes`, `versioned-sweep-conditional-writes-stale` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep` |
+| S-X1 | verifyCookie never accepts a cookie issued for a passkey that was already deleted | `conditional-session`, `versioned-sweep-conditional-writes` | `conditional-session-stale`, `versioned-sweep-conditional-writes-stale` |
 | S-D1 | Once the user is deleted, no passkey item remains | `conditional-session` | `unconditional-session`, `conditional-session-stale` |
-| witnesses | logout done; user deleted; a passkey deleted with the session ended; a passkey deleted with the session kept; sign-in token verified; recovery done; done with new words; done after a partial confirm; recovered token verified; a cookie issued for an already deleted passkey; a passkey added; an add retried after the version moved; a delete-all retried | — | all, as expected |
+| witnesses | logout done; user deleted; a passkey deleted with the session ended; a passkey deleted with the session kept; sign-in token verified; recovery done; done with new words; done after a partial confirm; recovered token verified; a cookie issued for an already deleted passkey; a passkey added; an add retried after the version moved; a delete-all retried; a recover/verify create retried after the version moved; both recoveries done; a confirm or recover challenge consumed after a write that followed the request's Users read | — | all, as expected |
 
 The user-delete revocation property is structural in this encoding, since a consistent read of
 a deleted record fails, so it is covered by its witness only.
@@ -109,9 +113,34 @@ c0, the only passkey, both verify the same cookie. The delete removes c0 and its
 finds no passkeys. The add's create of c1 lands, and then the delete removes the user, which
 leaves c1 with no user. Neither the create nor the user delete is conditioned on the other.
 
-**S-B3.** The later recover3 has passed its proof check but not written, or writes between a
-consume and the write that follows it, while the earlier recovery completes. Every consume is
-guarded by S-B1 and S-B2, so this is harmless; the property stays in the block to record it.
+**S-B3.** The later recover3 has passed its proof check but not yet written while the earlier
+recovery completes. Its write then ends the completed recovery's session. The property stays in
+the block to record this; S-R3 is the guarantee that holds.
+
+**The S-R3 and S-W1 counterexamples (`conditional-two-recoveries-split-verify`).** Recover3 A
+and then recover3 B are accepted. A's confirm makes its router read before B's recover3 writes,
+and consumes A's challenge after that write, since the challenge's binding matches the read.
+A's confirm deletes the passkeys, clears the session and stores A's recover challenge; B's
+confirm consumes its own challenge and its delete-all commits, finding nothing left to delete.
+A's recover/verify makes its router read before B's session-clearing write and consumes A's
+recover challenge after it. Its version read follows that write, so its create commits: a
+passkey for the older recovery after the newer recovery's delete-all (S-R3). For S-W1 the trace
+goes on: A's recover/verify starts its session, and that session replaces the words. B's
+recover/verify made its router read before both writes, consumes B's recover challenge after
+them, and creates its passkey, so a recovery that accepted the replaced words completes through
+a passkey other than the one that replaced them.
+
+**`VERIFY_TX`** closes both. Recover/verify's create and session start are one transaction,
+conditioned on lastCredentialId being none and authCount being that of the router's read. Every
+recover3 write, session-clearing write and session start moves authCount, so one landing after
+the read fails the transaction. When the read itself follows a newer delete-all, its authCount
+is past the older recovery's challenge binding, and the consume fails. A replace needs a current
+session, which only a session start makes. A replace after a waiting recovery's read follows
+that session start, so the transaction fails; a replace before the read changes
+recoveryPubKey, so the challenge binding fails. S-B1
+and S-B2 still hold only for the request's own read: the witnesses show a challenge consumed
+after a write that followed that read, which is why each write after a consume carries its own
+condition.
 
 **In `conditional-writes`, S-R2 still fails** because a sign-in with the passkey about to be
 deleted can land between confirm's consume and its query, and that session is current when the
@@ -128,16 +157,19 @@ fails its own version condition, and its retry finds the session ended. S-W1 sta
 since the replace write carries no condition.
 
 **The server code** (`conditional-session`, `versioned-sweep-conditional-writes`,
-`conditional-two-recoveries`) adds the session conditions on replace, delete and logout and the
-read rules of `verifyCookie`, and holds every property it checks, S-X1 and S-D1 included. For
-S-D1, a create that commits before the delete's count makes the count non-zero, so the user
-stays. Deleting the session's passkey ends the session and moves the version in one write, so a
-create that has not committed by then fails its version condition, and its retry finds the
-cookie's session no longer current. A cookie that a late sign-in issues for the deleted passkey
-fails verifyCookie's lookup (S-X1), so it cannot authorize an add. The server code's witnesses show each code path is reached: a cookie issued for an already deleted passkey (a sign-in racing
-a delete, or in `conditional-two-recoveries` a second confirm deleting r1 between recover/verify's
-create and its write), a committed add, an add retried after the version moved, and a delete-all
-retried.
+`conditional-two-recoveries`) adds the session conditions on replace, delete and logout,
+recover/verify's single transaction and the read rules of `verifyCookie`, and holds every
+property it checks, S-X1, S-D1 and S-R3 included. For S-D1, a create that commits before the
+delete's count makes the count non-zero, so the user stays. Deleting the session's passkey ends
+the session and moves the version in one write, so a create that has not committed by then
+fails its version condition, and its retry finds the cookie's session no longer current. A
+cookie that a late sign-in issues for the deleted passkey fails verifyCookie's lookup (S-X1), so
+it cannot authorize an add. The server code's witnesses show each code path is reached: a
+cookie issued for an already deleted passkey (a sign-in racing a delete), a committed add, an
+add retried after the version moved, a delete-all retried, and two recoveries completing in
+turn. Recover/verify's retry after a moved version is not reached in
+`conditional-two-recoveries`: every write there that moves the version also moves authCount,
+and the transaction's authCount condition fails first.
 
 **The `-stale` variants** give every cookie eventually consistent reads. In
 `conditional-session-stale` a sign-in checks c0, a delete removes c0 and ends that session, the
@@ -145,19 +177,22 @@ sign-in's Users write lands anyway and issues a cookie for c0, and a later reque
 lookup still finds c0 (S-X1). When that request is an add and c0 was the only passkey, its
 session check passes, since the sign-in's write made that cookie current. The add reads the
 version after the delete moved it, so its create lands between the delete's count and its user
-delete (S-D1). In `versioned-sweep-conditional-writes-stale` the same sign-in's
-write lands after recover/verify has consumed its challenge, and its cookie, accepted through a
-stale lookup, adds a passkey that the completed recovery keeps (S-R2) or replaces the words
-before recover/verify's last write (S-W1). `FRESH_CONSISTENT`, no read older than the cookie's
-issue, removes all four. The server gets that floor by reading cookies younger than
+delete (S-D1). In `versioned-sweep-conditional-writes-stale` the same sign-in issues a cookie
+for a passkey confirm deleted, and a stale lookup accepts it (S-X1). With `VERIFY_TX` off, that
+sign-in's write lands after recover/verify's router read, and its cookie adds a passkey that the
+completed recovery keeps (S-R2) or replaces the words (S-W1). With `VERIFY_TX` on, the same write
+makes recover/verify's transaction fail its authCount condition, so that recovery does not
+complete and both hold. `FRESH_CONSISTENT`, no read older than the cookie's issue, removes the
+S-X1 and S-D1 violations. The server gets that floor by reading cookies younger than
 `RECENT_COOKIE_SEC` consistently, so the result rests on replica lag staying below that window,
 less the second of `iat` rounding and any instance clock skew, which the model cannot check.
 
 ## Bounds
 
-Each variant has one in-flight instance of each active handler, two recover3 and two confirm
-instances in the two-recoveries variants, three passkey identities and two word sets. A variant
-with all thirteen handlers active is not in the block: its plain breadth-first search passes
-one hundred million states, which exceeds the disk a laptop gives TLC's state queue, and the
-properties above are about one request interleaving with one state change, which the bounded
-variants cover.
+Each variant has one in-flight instance of each active handler, except two recover3 and two
+confirm instances in the two-recoveries variants and two recover/verify instances in
+`conditional-two-recoveries` and `conditional-two-recoveries-split-verify`. There are four
+passkey identities and two word sets. A variant with every handler active is not in the block:
+its plain breadth-first search passes one hundred million states, which exceeds the disk a
+laptop gives TLC's state queue. Two requests on the same route racing each other are explored
+only for recover3, confirm and recover/verify.

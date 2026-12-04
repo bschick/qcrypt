@@ -220,7 +220,7 @@ export async function postConsistency(
          }
       }
       console.log(
-         `${total} users scanned with ${leaked} leaked, ${expired} expired, ${unverified} unverified, and ${deleted} deleted`,
+         `${total} users scanned with ${leaked} without passkeys, ${expired} expired, ${unverified} unverified, and ${deleted} deleted`,
       );
    }
    if (params.tables?.includes('invitables')) {

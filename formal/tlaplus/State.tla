@@ -5,7 +5,7 @@
   order, deletePasskey with the snapshot check, and the passkey lookup in verifyCookie on every
   authorized route. The variants conditional-session, versioned-sweep-conditional-writes and
   conditional-two-recoveries set COND_WRITES, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP and
-  FRESH_CONSISTENT, which is the server code.
+  FRESH_CONSISTENT, and the two that run recovery also set VERIFY_TX, which is the server code.
 
   Legend: L = lastCredentialId, N = authCount, P = recoveryPubKey, written as the word set it
   hashes ("w0", then "w1" after a replacement). `users` is the latest Users record and `hist`
@@ -14,7 +14,8 @@
   value it has held; every read of it is consistent except verifyCookie's under STALE_LOOKUP.
   `chals` holds the confirm and recover challenges with the binding buildChallenge computes,
   (P, N), and the index of the Users write they were stored after; consuming one is the
-  conditional delete, so it succeeds only against a record with the same (P, N). A cookie is the
+  conditional delete, which compares that binding with the (P, N) of the request's own Users read,
+  made by the router before the handler runs. A cookie is the
   pair (L, N) it was derived from. Every token is usable by every handler: the properties are
   about server state, not about who acts.
 
@@ -27,11 +28,12 @@
                           else if the snapshot's L is the deleted id: write L = none, N + 1
     r3a  recover3         consistent read, proof against P; write L = none, N + 1; store confirm
     r3b                   challenge bound to (P as read, N after the write)
-    cfa  confirm          consistent read; consume confirm challenge against (P, N) as read;
-    cfb                   query the passkeys; delete the queried ones; write L = none, N + 1;
+    cfa  confirm          the router's consistent read; consume the confirm challenge against (P, N)
+    cfb                   as read; query the passkeys; delete the queried ones; write L = none, N + 1;
                           store recover challenge bound to (P as read, N after the write)
-    rv   recover/verify   consistent read with L = none; consume recover challenge; create r1;
-                          write L = r1, N + 1; token
+    rva  recover/verify   the router's consistent read with L = none; consume the recover challenge
+    rvb                   against (P, N) as read; read the version; create r1 (rvb: r2) conditioned
+                          on the version, back to the read when it moved; write L = r1, N + 1; token
     obs_* observers       one consistent verification per token holder; a request writes nothing,
                           so one observer per token, scheduled anywhere, covers every placement
   ACTIVE selects the handlers of a variant; an inactive handler never starts.
@@ -50,6 +52,9 @@
   CREATE_VERSION makes the add-passkey create read the version consistently, ending the request
   when the cookie's session is no longer current, and commit only if the version is unchanged,
   going back to the read otherwise. The commit carries no session condition.
+  VERIFY_TX makes recover/verify's version read end the request unless L is none and N is still
+  the router's, and makes its create one transaction with the session write, conditioned on the
+  version, L being none and N being the router's. A failed session condition ends the request.
   STALE_LOOKUP makes verifyCookie's passkey lookup eventually consistent like its Users read: it
   may return any of the last STALE_WINDOW values of `auths`. Without it the lookup is consistent.
   FRESH_CONSISTENT keeps every verifyCookie read no older than the values current when the cookie
@@ -63,19 +68,24 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS ACTIVE, STALE_WINDOW, COND_WRITES, BLOCK_SIGNIN, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP,
-          FRESH_CONSISTENT
+          FRESH_CONSISTENT, VERIFY_TX
 
 ASSUME STALE_WINDOW \in Nat
-ASSUME {COND_WRITES, BLOCK_SIGNIN, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP, FRESH_CONSISTENT} \subseteq BOOLEAN
+ASSUME {COND_WRITES, BLOCK_SIGNIN, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP, FRESH_CONSISTENT, VERIFY_TX} \subseteq BOOLEAN
 
 NONE == "none"
-Holders == {"a", "s", "r"}
+Holders == {"a", "s", "r", "q"}
 Rec3Ids == {"r3a", "r3b"}
 ConfirmIds == {"cfa", "cfb"}
+\* Each recover/verify request registers its own passkey and receives its own cookie
+VerifyIds == {"rva", "rvb"}
+PkOf == [id \in VerifyIds |-> IF id = "rva" THEN "r1" ELSE "r2"]
+VHolderOf == [id \in VerifyIds |-> IF id = "rva" THEN "r" ELSE "q"]
 ObsIds == {"obs_a", "obs_s", "obs_r"}
 HolderOf == [id \in ObsIds |-> IF id = "obs_a" THEN "a" ELSE IF id = "obs_s" THEN "s" ELSE "r"]
 NOTOK == [L |-> NONE, N |-> 0]
 NOREC == [L |-> NONE, N |-> 0, P |-> NONE]
+NOCHAL == [purpose |-> NONE, rec3 |-> NONE, P |-> NONE, N |-> 0, len |-> 0]
 Matches(rec, t) == rec.L = t.L /\ rec.N = t.N
 
 (* --algorithm state {
@@ -88,8 +98,8 @@ variables
    auths = {"c0"},
    authsHist = << {"c0"} >>,
    chals = {},
-   tok = [a |-> [L |-> "c0", N |-> 0], s |-> NOTOK, r |-> NOTOK],
-   issued = [a |-> TRUE, s |-> FALSE, r |-> FALSE],
+   tok = [a |-> [L |-> "c0", N |-> 0], s |-> NOTOK, r |-> NOTOK, q |-> NOTOK],
+   issued = [a |-> TRUE, s |-> FALSE, r |-> FALSE, q |-> FALSE],
    issueH = [hld \in Holders |-> 1],
    issueA = [hld \in Holders |-> 1],
    bornDead = [hld \in Holders |-> FALSE],
@@ -100,6 +110,7 @@ variables
    revokedByReplace = {},
    replacedWords = {},
    deleteAllRids = {},
+   lastSweeper = NONE,
    c1By = NONE,
    rwBy = NONE,
    violations = {},
@@ -119,7 +130,12 @@ define {
       IF ~STALE_LOOKUP THEN {auths}
       ELSE { authsHist[i] : i \in (IF FRESH_CONSISTENT THEN Max(AuthsOldest, issueA[h]) ELSE AuthsOldest)..Len(authsHist) }
    LiveTokens == { hld \in Holders : issued[hld] }
-   Consumable(purpose) == { c \in chals : c.purpose = purpose /\ c.P = users.P /\ c.N = users.N }
+   \* Flags for a recover/verify write of its passkey or session. S-R3: another recovery's delete-all
+   \* committed after this recovery's own. S-W1: a committed replace changed the words this recovery's
+   \* recover3 accepted, through a session on a passkey other than this request's own
+   RecoveryWriteFlags(rid, pk) ==
+      (IF lastSweeper # rid THEN {"recovery_after_later_sweep"} ELSE {})
+      \cup (IF rid \in revokedByReplace /\ rwBy # pk THEN {"replace_revokes_old_words"} ELSE {})
    SessionCurrent(auth) == ~COND_WRITES \/ (users.L = auth.t.L /\ users.N = auth.t.N)
 }
 
@@ -131,6 +147,29 @@ macro VerifyCookie(auth) {
       auth := [t |-> tok[h], snap |-> rec];
       violations := violations \cup (IF bornDead[h] THEN {"deleted_passkey_session_accepted"} ELSE {});
    };
+}
+
+\* recover/verify's session start: L set to the request's passkey, N incremented, and the cookie issued
+macro StartSession(pk, hld, rid) {
+   with (newRec = [L |-> pk, N |-> users.N + 1, P |-> users.P]) {
+      issueH[hld] := Len(hist) + 1;
+      users := newRec; hist := Append(hist, newRec);
+      tok[hld] := [L |-> pk, N |-> newRec.N];
+   };
+   issued[hld] := TRUE;
+   issueA[hld] := Len(authsHist);
+   bornDead[hld] := pk \notin auths;
+   recovering := FALSE;
+   violations := violations
+      \cup RecoveryWriteFlags(rid, pk)
+      \cup (IF accepted[Len(accepted)] # rid THEN {"recoveries_interleave"} ELSE {})
+      \cup (IF "c1" \in auths /\ c1By \in evicted THEN {"passkey_survives_recovery"} ELSE {});
+   seen := seen
+      \cup {"recovery_done"}
+      \cup (IF recWords[rid] = "w1" THEN {"recovery_done_new_words"} ELSE {})
+      \cup (IF \E other \in deleteAllRids : other # rid THEN {"recovery_done_after_partial_confirm"} ELSE {})
+      \cup (IF pk \notin auths THEN {"born_dead_cookie"} ELSE {})
+      \cup (IF \E other \in {"r", "q"} : other # hld /\ issued[other] THEN {"both_recoveries_done"} ELSE {});
 }
 
 process (SignIn \in {"si"})
@@ -272,14 +311,22 @@ R3: chals := chals \cup {[purpose |-> "confirm", rec3 |-> self, P |-> pRead, N |
 }
 
 process (Confirm \in ConfirmIds)
-variables cRid = NONE, pReadC = NONE, snapAuths = {}, snapVer = 0, snapN = 0, nAfterC = 0;
+variables cChal = NOCHAL, cSnap = NOREC, cSnapLen = 0, cRid = NONE, pReadC = NONE, snapAuths = {}, snapVer = 0,
+          snapN = 0, nAfterC = 0;
 {
-C1: await self \in ACTIVE /\ userExists;
-    with (ch \in Consumable("confirm")) {
-       chals := chals \ {ch};
-       cRid := ch.rec3;
-       pReadC := users.P;
-       violations := violations \cup (IF ch.len # Len(hist) THEN {"confirm_binding"} ELSE {});
+\* The router's consistent Users read, for a confirm challenge that recover3 has returned
+C0: await self \in ACTIVE /\ userExists;
+    with (ch \in { c \in chals : c.purpose = "confirm" }) { cChal := ch; };
+    cSnap := users; cSnapLen := Len(hist);
+\* The conditional delete compares the stored binding with the one built from C0's read
+C1: if (cChal \in chals /\ cChal.P = cSnap.P /\ cChal.N = cSnap.N) {
+       chals := chals \ {cChal};
+       cRid := cChal.rec3;
+       pReadC := cSnap.P;
+       violations := violations \cup (IF cChal.len # cSnapLen THEN {"confirm_binding"} ELSE {});
+       seen := seen \cup (IF cChal.len # Len(hist) THEN {"confirm_consumed_after_write"} ELSE {});
+    } else {
+       goto Done;
     };
 C2: await userExists;
     snapVer := credVersion; snapN := users.N;
@@ -293,11 +340,13 @@ C4: await userExists;
        with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
           users := newRec; hist := Append(hist, newRec); nAfterC := newRec.N;
        };
+       lastSweeper := cRid;
     } else if (credVersion = snapVer /\ users.N = snapN) {
        with (newRec = [L |-> NONE, N |-> snapN + 1, P |-> users.P]) {
           users := newRec; hist := Append(hist, newRec); nAfterC := newRec.N;
        };
        credVersion := credVersion + 1;
+       lastSweeper := cRid;
     } else {
        seen := seen \cup {"sweep_retried"};
        goto C2;
@@ -305,36 +354,52 @@ C4: await userExists;
 C5: chals := chals \cup {[purpose |-> "recover", rec3 |-> cRid, P |-> pReadC, N |-> nAfterC, len |-> Len(hist)]};
 }
 
-process (RecVerify \in {"rv"})
-variables ridV = NONE;
+process (RecVerify \in VerifyIds)
+variables vChal = NOCHAL, vSnap = NOREC, vSnapLen = 0, ridV = NONE, vVer = 0, myPk = PkOf[self],
+          myHolder = VHolderOf[self];
 {
-V1: await self \in ACTIVE /\ userExists /\ users.L = NONE;
-    with (ch \in Consumable("recover")) {
-       chals := chals \ {ch};
-       ridV := ch.rec3;
-       violations := violations \cup (IF ch.len # Len(hist) THEN {"recover_binding"} ELSE {});
+\* The router's consistent Users read, for a recover challenge that confirm has returned; the handler
+\* requires the read's L to be none
+V0: await self \in ACTIVE /\ userExists /\ users.L = NONE;
+    with (ch \in { c \in chals : c.purpose = "recover" }) { vChal := ch; };
+    vSnap := users; vSnapLen := Len(hist);
+\* The conditional delete compares the stored binding with the one built from V0's read
+V1: if (vChal \in chals /\ vChal.P = vSnap.P /\ vChal.N = vSnap.N) {
+       chals := chals \ {vChal};
+       ridV := vChal.rec3;
+       violations := violations \cup (IF vChal.len # vSnapLen THEN {"recover_binding"} ELSE {});
+       seen := seen \cup (IF vChal.len # Len(hist) THEN {"recover_consumed_after_write"} ELSE {});
+    } else {
+       goto Done;
     };
-V2: with (newAuths = auths \cup {"r1"}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
-    credVersion := credVersion + 1;
+\* _getPasskeysState's consistent read of the version. Under VERIFY_TX it ends the request unless L
+\* and N are still those of V0's read
+V2: if (~userExists \/ (VERIFY_TX /\ ~(users.L = NONE /\ users.N = vSnap.N))) {
+       goto Done;
+    } else {
+       vVer := credVersion;
+    };
+\* The create transaction, conditioned on the version V2 read and on the Users item existing; a moved
+\* version goes back to V2. Under VERIFY_TX the same transaction starts the session, conditioned on L
+\* and N being those of V0's read, and a failed condition ends the request
+V2c: if (~userExists \/ (VERIFY_TX /\ ~(users.L = NONE /\ users.N = vSnap.N))) {
+        goto Done;
+     } else if (credVersion # vVer) {
+        seen := seen \cup {"recover_create_retried"};
+        goto V2;
+     } else if (VERIFY_TX) {
+        with (newAuths = auths \cup {myPk}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
+        credVersion := credVersion + 1;
+        StartSession(myPk, myHolder, ridV);
+        goto Done;
+     } else {
+        with (newAuths = auths \cup {myPk}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
+        credVersion := credVersion + 1;
+        violations := violations \cup RecoveryWriteFlags(ridV, myPk);
+     };
+\* _setLastCredential: a Users write conditioned only on the item existing
 V3: await userExists;
-    with (newRec = [L |-> "r1", N |-> users.N + 1, P |-> users.P]) {
-       issueH["r"] := Len(hist) + 1;
-       users := newRec; hist := Append(hist, newRec);
-       tok["r"] := [L |-> "r1", N |-> newRec.N];
-    };
-    issued["r"] := TRUE;
-    issueA["r"] := Len(authsHist);
-    bornDead["r"] := "r1" \notin auths;
-    recovering := FALSE;
-    violations := violations
-       \cup (IF ridV \in revokedByReplace /\ rwBy \in evicted THEN {"replace_revokes_old_words"} ELSE {})
-       \cup (IF accepted[Len(accepted)] # ridV THEN {"recoveries_interleave"} ELSE {})
-       \cup (IF "c1" \in auths /\ c1By \in evicted THEN {"passkey_survives_recovery"} ELSE {});
-    seen := seen
-       \cup {"recovery_done"}
-       \cup (IF recWords[ridV] = "w1" THEN {"recovery_done_new_words"} ELSE {})
-       \cup (IF \E other \in deleteAllRids : other # ridV THEN {"recovery_done_after_partial_confirm"} ELSE {})
-       \cup (IF "r1" \notin auths THEN {"born_dead_cookie"} ELSE {});
+    StartSession(myPk, myHolder, ridV);
 }
 
 process (Obs \in ObsIds)
@@ -357,15 +422,22 @@ Inv_Logout == "logout_session_verified" \notin violations
 \* S-R1: once a confirm has deleted the passkeys, no session on one of them verifies. It holds by
 \* construction: the observer's lookup requires the session's passkey, and no evicted passkey returns
 Inv_RecoveryRevokes == "evicted_session_verified" \notin violations
-\* S-B1, S-B2: a challenge is consumed only if the record was not written between store and consume
+\* S-B1, S-B2: a challenge is consumed only by a request whose Users read found the record unwritten
+\* since the challenge was stored. A write between that read and the consume goes undetected; the
+\* witnesses NoConfirmConsumeAfterWrite and NoRecoverConsumeAfterWrite show it is reachable, so each
+\* write that follows a consume needs a condition of its own
 Inv_ConfirmBinding == "confirm_binding" \notin violations
 Inv_RecoverBinding == "recover_binding" \notin violations
-\* S-B3 as first stated: a recovery cannot complete once a later recover3 was accepted. Violated
-\* and harmless: the later recover3 sits between its proof check and its write, or writes between
-\* a consume and the write that follows it; every consume is still guarded by S-B1 and S-B2
+\* S-B3 as first stated: a recovery cannot complete once a later recover3 was accepted. Violated: the
+\* later recover3 sits between its proof check and its write, which then ends the completed recovery's
+\* session. S-R3 is the guarantee that holds
 Inv_NoInterleave == "recoveries_interleave" \notin violations
-\* S-W1: a recovery started with the old words does not complete after a replace made by a session
-\* whose passkey it evicted (the recovered owner may replace words again as soon as the new passkey exists)
+\* S-R3: a recover/verify creates its passkey and starts its session only while its own recovery's
+\* delete-all is the latest one committed
+Inv_NoRecoveryAfterLaterSweep == "recovery_after_later_sweep" \notin violations
+\* S-W1: once a replace commits, a recovery whose recover3 accepted the replaced words creates no
+\* passkey and starts no session, unless the replace was made through a session on that recovery's own
+\* new passkey
 Inv_ReplaceRevokes == "replace_revokes_old_words" \notin violations
 \* S-W2: old words are not accepted after a replacement
 Inv_OldWordsRejected == "old_words_accepted" \notin violations
@@ -390,20 +462,25 @@ NoBornDeadCookie == "born_dead_cookie" \notin seen
 NoPasskeyAdded == "passkey_added" \notin seen
 NoAddRetry == "add_retried" \notin seen
 NoSweepRetry == "sweep_retried" \notin seen
+NoRecoverCreateRetry == "recover_create_retried" \notin seen
+NoBothRecoveriesDone == "both_recoveries_done" \notin seen
+NoConfirmConsumeAfterWrite == "confirm_consumed_after_write" \notin seen
+NoRecoverConsumeAfterWrite == "recover_consumed_after_write" \notin seen
 
 (* VARIANTS
-DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE
+DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE VERIFY_TX=FALSE
 unconditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} Inv_OneLive:holds Inv_Logout:holds Inv_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
-unconditional-recovery ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-unconditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rv","obs_a","obs_r"} Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:violated NoRecoveryDone:violated NoRecoveryAfterPartial:violated
+unconditional-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+unconditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","obs_a","obs_r"} Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:violated NoRecoveryDone:violated NoRecoveryAfterPartial:violated
 conditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_OneLive:holds Inv_Logout:holds Inv_DeletedPasskeySession:holds Inv_NoOrphanPasskey:holds NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated
 conditional-session-stale ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE Inv_OneLive:holds Inv_Logout:holds Inv_DeletedPasskeySession:violated Inv_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
-conditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rv","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:holds Inv_DeletedPasskeySession:holds NoRecoveryDone:violated NoRecoveryAfterPartial:violated NoBornDeadCookie:violated NoSweepRetry:violated
-versioned-sweep-create-version ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE CREATE_VERSION=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-conditional-writes ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} COND_WRITES=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-conditional-writes-block-signin ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} COND_WRITES=TRUE BLOCK_SIGNIN=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-versioned-sweep ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-versioned-sweep-conditional-writes ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:holds Inv_DeletedPasskeySession:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoSweepRetry:violated
-versioned-sweep-conditional-writes-stale ACTIVE={"si","ap","rw","r3a","cfa","rv","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:violated Inv_DeletedPasskeySession:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+conditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:holds Inv_NoRecoveryAfterLaterSweep:holds NoRecoveryDone:violated NoRecoveryAfterPartial:violated NoSweepRetry:violated NoBothRecoveriesDone:violated NoConfirmConsumeAfterWrite:violated NoRecoverConsumeAfterWrite:violated
+conditional-two-recoveries-split-verify ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:violated Inv_NoRecoveryAfterLaterSweep:violated NoRecoverCreateRetry:violated NoBothRecoveriesDone:violated
+versioned-sweep-create-version ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE CREATE_VERSION=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+conditional-writes ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} COND_WRITES=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+conditional-writes-block-signin ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} COND_WRITES=TRUE BLOCK_SIGNIN=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+versioned-sweep ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+versioned-sweep-conditional-writes ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:holds Inv_DeletedPasskeySession:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoSweepRetry:violated
+versioned-sweep-conditional-writes-stale ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE VERIFY_TX=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:holds Inv_DeletedPasskeySession:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
 END VARIANTS *)
 =============================================================================

@@ -36,7 +36,7 @@ it after any change to a handler's sequence of database operations, or to a mode
 | File | Contents |
 |---|---|
 | `Revoke.tla` | Sign-in racing a passkey deletion, and which routes must look up the session's passkey; its delete has no session condition unless `TX` is set |
-| `State.tla` | Sign-in, logout, add passkey, replace words, delete passkey, user delete, the three recovery handlers; switches select write disciplines (conditional writes, sign-in refused during a recovery, a versioned passkey sweep, a versioned create) and how `verifyCookie` reads (eventually consistent lookups, consistent reads for young cookies). The variants `conditional-session`, `versioned-sweep-conditional-writes` and `conditional-two-recoveries` model the server code |
+| `State.tla` | Sign-in, logout, add passkey, replace words, delete passkey, user delete, the three recovery handlers; switches select write disciplines (conditional writes, sign-in refused during a recovery, a versioned passkey sweep, a versioned create, recover/verify's create and session start in one transaction) and how `verifyCookie` reads (eventually consistent lookups, consistent reads for young cookies). The variants `conditional-session`, `versioned-sweep-conditional-writes` and `conditional-two-recoveries` model the server code |
 | `run.mjs` | Translates each model's PlusCal, runs TLC per variant and property, and checks the outcomes |
 | `RESULTS.md` | Each variant's outcomes and what each counterexample shows |
 
@@ -65,9 +65,10 @@ and property, so the block is the whole specification of a run.
 - Variants that are expected to be violated stay in the block as regressions. They show that
   the model sees the behavior another variant's switch removes, which is what the ProVerif
   `MUT_*` variants do for the protocol.
-- Every run is bounded: one in-flight instance of each handler, a fixed set of passkeys and
-  word sets. The guarantee is for every interleaving within those bounds, which is where a
-  race between one request and one state change appears.
+- Every run is bounded: one in-flight instance of each handler, except two each of recover3,
+  confirm and recover/verify in the two-recoveries variants, and a fixed set of passkeys and word
+  sets. The guarantee is for every interleaving within those bounds. Two requests on the same
+  route racing each other are explored only for those three handlers.
 
 **To add or change a property or variant:**
 1. Edit the model and its `VARIANTS` block.
@@ -104,7 +105,11 @@ The account's session, passkey and recovery flows, one step per DynamoDB operati
 logout, add passkey, replace recovery words, delete passkey including the last-passkey user
 delete, recover3, confirm and recover/verify, with the confirm and recover challenges bound to
 (recoveryPubKey, authCount) as buildChallenge computes them, and one consistent observer per
-token. `ACTIVE` picks the handlers of a variant. Four switches select write disciplines:
+token. Confirm and recover/verify consume their challenge against the router's consistent Users
+read, made before the handler runs, as `consumeChallenge` does, so a write between that read and
+the consume goes undetected. Two recover/verify instances, each with its own passkey and cookie,
+model two recoveries finishing. `ACTIVE` picks the handlers of a variant. Five switches select
+write disciplines:
 - `COND_WRITES`: the replace write, the passkey delete and the logout write are conditioned on
   the Users record still holding the lastCredentialId and authCount the cookie was verified
   against, and so is the add-passkey create unless `CREATE_VERSION` is set. Deleting the
@@ -116,6 +121,10 @@ token. `ACTIVE` picks the handlers of a variant. Four switches select write disc
   session with a write conditioned on both values, going back to the read when it fails.
 - `CREATE_VERSION`: the add-passkey create reads the version, ending the request when the
   cookie's session is no longer current, and commits only if the version is unchanged.
+- `VERIFY_TX`: recover/verify creates its passkey and starts its session in one transaction,
+  conditioned on the version, an empty lastCredentialId and the authCount of the router's read.
+  Without it the create carries only the version condition and the session write follows
+  unconditionally, as in `conditional-two-recoveries-split-verify`.
 
 Two switches select how `verifyCookie` reads:
 - `STALE_LOOKUP`: its passkey lookup is eventually consistent, like its Users read.
@@ -142,10 +151,11 @@ properties:
 | A-X1, A-X2 | No cookie made from a deleted passkey verifies, once the delete returned or once the item is gone (Revoke's lookup reads consistently) | `lookup-all-routes`, `transactions` | `no-lookup`; GET routes in `lookup-mutating` |
 | S-L1 | The cookie that performed a logout never verifies again | `unconditional-session`, `conditional-session`, `conditional-session-stale` | — |
 | S-R1 | No session on a passkey a confirm deleted verifies (by construction) | every variant with the `recovery` handlers | — |
-| S-B1, S-B2 | A confirm or recover challenge is consumed only against the record state it was bound to | every variant that runs recovery | — |
-| S-W1 | A recovery started with the old words does not complete after a replace by a session on an evicted passkey | every variant with `COND_WRITES` and consistent or fresh reads | `unconditional-recovery`, `unconditional-two-recoveries`, `versioned-sweep`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes-stale` |
+| S-B1, S-B2 | A confirm or recover challenge is consumed only by a request whose Users read found the record unwritten since the challenge was stored | every variant that runs recovery | — |
+| S-R3 | A recover/verify creates its passkey and starts its session only while its own recovery's delete-all is the latest one committed | `conditional-two-recoveries` | `conditional-two-recoveries-split-verify` |
+| S-W1 | Once a replace of the words commits, a recovery that accepted the replaced words creates no passkey and starts no session, unless the replace was made through that recovery's own new passkey | every variant with `COND_WRITES` that runs recovery, except `conditional-two-recoveries-split-verify` | `unconditional-recovery`, `unconditional-two-recoveries`, `versioned-sweep`, `versioned-sweep-create-version`, `conditional-two-recoveries-split-verify` |
 | S-W2 | Old words are not accepted after a replace | every variant with the `recovery` handlers | — |
-| S-R2 | A completed recovery leaves no passkey added by a session on an evicted passkey | `conditional-writes-block-signin`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `versioned-sweep-conditional-writes-stale` |
-| S-X1 | `verifyCookie` never accepts a cookie issued for a passkey that was already deleted | `conditional-session`, `versioned-sweep-conditional-writes`, `conditional-two-recoveries` | `conditional-session-stale`, `versioned-sweep-conditional-writes-stale` |
+| S-R2 | A completed recovery leaves no passkey added by a session on an evicted passkey | `conditional-writes-block-signin`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes`, `versioned-sweep-conditional-writes-stale` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep` |
+| S-X1 | `verifyCookie` never accepts a cookie issued for a passkey that was already deleted | `conditional-session`, `versioned-sweep-conditional-writes` | `conditional-session-stale`, `versioned-sweep-conditional-writes-stale` |
 | S-D1 | Once the user is deleted, no passkey item remains | `conditional-session` | `unconditional-session`, `conditional-session-stale` |
-| S-B3 | A recovery does not complete once a later recover3 was accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`; harmless, every consume is still guarded by S-B1 and S-B2 |
+| S-B3 | A recovery does not complete once a later recover3 was accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`; the later recover3's write then ends the completed recovery's session |

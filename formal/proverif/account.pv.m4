@@ -551,7 +551,7 @@ m4_ifdef({{MUT_UNBOUND}}, {{
 }})
 
 (* POST reg/verify for a PRF registration, which carries cd_p and cd_r (server.ts:postRegVerify,
-   server.ts:_createAuthenticator) *)
+   server.ts:_createFirstAuthenticator) *)
 let SRegVerify(net: channel) =
    new st: bitstring; new sid: bitstring;
    new rq: bitstring;
@@ -848,10 +848,10 @@ m4_ifdef({{MUT_NOBIND}}, {{
    out(rc, (ch, ui)).
 
 (* POST recover/verify: the new passkey, with a proof under sk_U over the user id, the challenge
-   and the body (server.ts:postRecoverVerify, server.ts:_createAuthenticator). The challenge is
-   bound to the account's pk_R, authCount and pk_U. The check for an empty lastCredentialId is left
-   out: the write that sets it also increments authCount (server.ts:_setLastCredential), so it
-   fails only where the binding check already fails. *)
+   and the body (server.ts:postRecoverVerify, server.ts:_createFirstAuthenticator). The challenge
+   is bound to the account's pk_R, authCount and pk_U. The check for an empty lastCredentialId is
+   left out: the write that sets it also increments authCount, so it fails only where the binding
+   check already fails. *)
 let SRecoverVerify(net: channel) =
    new st: bitstring; new sid: bitstring; new st2: bitstring;
    new rq: bitstring;
@@ -881,8 +881,7 @@ m4_ifdef({{MUT_NORECVERIFYPROOF}}, {{
 m4_ifdef({{MUT_NOBIND}}, {{
    (* MUTATION: the authCount binding is not compared *)
 }}, {{
-   (* The authCount binding check and the increment, as one step (server.ts:_createAuthenticator,
-      server.ts:_setLastCredential) *)
+   (* The authCount binding check and the increment, as one step (server.ts:_createFirstAuthenticator) *)
    event Incremented(cntb, st2);
 }})
    insert creds(ui, credId, credPk, cdp);
