@@ -652,6 +652,8 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
             } else {
                const cipherStream = await this._makeCipherStream(clearStream);
 
+               // If cipherStream errors, Chromium and Firefox reject blob() with a generic TypeError or DOMException
+               // in place of the stream's original error
                const response = new Response(cipherStream);
                const blob = await response.blob();
                this._fileDownload(`${baseName}.qq`, blob);
@@ -823,6 +825,8 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
             } else {
                const clearStream = await this._makeClearStream(cipherStream);
 
+               // If clearStream errors, Chromium and Firefox reject blob() with a generic TypeError or DOMException
+               // in place of the stream's original error
                const response = new Response(clearStream);
                const blob = await response.blob();
                this._fileDownload(baseName, blob);
