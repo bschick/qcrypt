@@ -224,7 +224,7 @@ export function streamFromBase64(b64: string): ReadableStream<Uint8Array> {
 }
 
 // This set holds each reader while it has a pending BYOB read, because Chromium may garbage collect a Blob
-// stream that is still in use.
+// stream that is still in use. See https://issues.chromium.org/issues/574627778
 const pendingBYOBReaders = new Set<ReadableStreamBYOBReader>();
 
 export class BYOBStreamReader {
