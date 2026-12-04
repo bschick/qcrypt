@@ -174,6 +174,8 @@ pnpm exec tsc --noEmit -p apps/cli/tsconfig.json
 | What | pnpm script | Direct Nx equivalent | Notes |
 |------|------------|---------------------|-------|
 | **All unit tests** | `pnpm test` | | *runs test:web, test:server, test:libs, test:cli* |
+| All unit tests (chromium + webkit) | `pnpm test:most` | | *runs test:web:most, test:server, test:libs:most, test:cli* |
+| All unit tests (all browsers) | `pnpm test:all` | | *runs test:web:all, test:server, test:libs:all, test:cli* |
 | Web unit tests (chromium) | `pnpm test:web` | `pnpm nx test web` | |
 | Web unit tests (watch mode) | `pnpm test:web:watch` | `pnpm nx test web --watch` | |
 | Web unit tests (chromium + webkit) | `pnpm test:web:most` | `pnpm nx test web --runnerConfig=apps/web/vitest-most.config.ts` | |
@@ -191,6 +193,8 @@ pnpm exec tsc --noEmit -p apps/cli/tsconfig.json
 | All library unit tests | `pnpm test:libs` | | *runs test:libs:crypto, test:libs:api* |
 | Crypto library unit tests | `pnpm test:libs:crypto` | `pnpm nx test crypto` | |
 | API library unit tests | `pnpm test:libs:api` | `pnpm nx test api` | |
+| Library unit tests (Node + chromium + webkit) | `pnpm test:libs:most` | `pnpm nx test crypto -c most`, `pnpm nx test api -c most` | *runs test:libs in Node, then each library's specs in the browsers; specs that need Node APIs or a mock that fails on first import are excluded in that library's `vitest-most.config.ts`* |
+| Library unit tests (Node + all browsers) | `pnpm test:libs:all` | `pnpm nx test crypto -c all`, `pnpm nx test api -c all` | *same as test:libs:most, adding Firefox; exclusions in `vitest-all.config.ts`* |
 | CLI unit tests | `pnpm test:cli` | `pnpm nx test cli` | |
 | ProVerif protocol models | `pnpm verify:proverif` | | *needs ProVerif 2.05 from opam; not in any aggregate. See [`formal/proverif/README.md`](formal/proverif/README.md)* |
 | TLA+ server state models | `pnpm verify:tlaplus` | | *needs a Java 11+ runtime; downloads the TLA+ tools jar into `~/.cache/qcrypt/` once; not in any aggregate. See [`formal/tlaplus/README.md`](formal/tlaplus/README.md)* |

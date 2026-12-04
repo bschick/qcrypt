@@ -22,6 +22,14 @@
         "command": "pnpm exec vitest run --config libs/crypto/vitest.config.ts {args.include} -t \"{args.name}\"",
         "cwd": "{workspaceRoot}",
         "forwardAllArgs": false
+      },
+      "configurations": {
+        "most": {
+          "command": "pnpm exec vitest run --config libs/crypto/vitest-most.config.ts {args.include} -t \"{args.name}\""
+        },
+        "all": {
+          "command": "pnpm exec vitest run --config libs/crypto/vitest-all.config.ts {args.include} -t \"{args.name}\""
+        }
       }
     }
   }
