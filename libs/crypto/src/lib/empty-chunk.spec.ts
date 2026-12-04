@@ -24,7 +24,14 @@ import { beforeEach, expect, it } from 'vitest';
 import { cryptoReady } from './crypto';
 import * as cc from './cipher.consts';
 import { MasterKeyKeyProvider } from './keys';
-import { CipherState, concatArrays, decryptStream, getLatestEncipher, getStreamDecipher } from '../index';
+import {
+   CipherState,
+   concatArrays,
+   decryptStream,
+   getLatestEncipher,
+   getStreamDecipher,
+   readStreamAll,
+} from '../index';
 
 beforeEach(async () => {
    await cryptoReady();
@@ -95,6 +102,6 @@ it('does not report a forged end of stream as successful decryption', async () =
    const clearOutput = await decryptStream(streamInput, new MasterKeyKeyProvider(key.slice()), () => {
       streamCompleted = true;
    });
-   await expect(new Response(clearOutput).arrayBuffer()).rejects.toThrow(/extra data/i);
+   await expect(readStreamAll(clearOutput)).rejects.toThrow(/extra data/i);
    expect(streamCompleted).toBe(false);
 });

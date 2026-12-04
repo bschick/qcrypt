@@ -24,8 +24,8 @@ jobs:
         run: pnpm test:web:most
       - name: Run server unit tests
         run: pnpm test:server
-      - name: Run library unit tests
-        run: pnpm test:libs
+      - name: Run library node, chrome & webkit unit tests
+        run: pnpm test:libs:most
       - name: Run cli unit tests
         run: pnpm test:cli
 

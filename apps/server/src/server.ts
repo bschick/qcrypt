@@ -1248,8 +1248,8 @@ async function putRecover3Key(httpDetails: HttpDetails, verifiedUser: VerifiedUs
       recoveryPubKey,
    };
 
-   // A PRF account keeps userCred encrypted with the recovery secret in userCredEnc, so new
-   // recovery words re-encrypt and send it.
+   // A PRF account keeps userCred encrypted with the recovery secret in userCredEnc, so clients
+   // must re-encrypt and send it.
    if (verifiedUser.prf) {
       if (!validUserCredEnc(recover3KeyRequest.userCredEnc)) {
          throw new ParamError('invalid user credential');
