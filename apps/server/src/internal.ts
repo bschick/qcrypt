@@ -179,13 +179,9 @@ export async function postConsistency(
                   .go({ attributes: ['credentialId'], consistent: true });
 
                if (!auths || auths.data.length === 0) {
+                  // Only report verified users without passkey because they could be users partway through recovery
                   console.log(`no credentials for user: ${user.userId}, ${JSON.stringify(user.userName)}`);
                   leaked += 1;
-                  if (params.cleanse === 'true') {
-                     deleteBatch.push({
-                        userId: user.userId,
-                     });
-                  }
                }
             } else {
                // This is for cleanup of records where something has gone wrong or left-over from
