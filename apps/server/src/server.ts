@@ -376,32 +376,7 @@ async function postAuthVerify(httpDetails: HttpDetails): Promise<Response> {
    }).go({ consistent: true });
 
    if (!credResult?.data) {
-      // Timing parity for the credential-not-found branch.
-      try {
-         await getUnverifiedUser('AAAAAAAAAAAAAAAAAAAAAA', true);
-      } catch {
-         /* expected */
-      }
-      try {
-         await verifyAuthenticationResponse({
-            response: api.toAuthenticationResponseJSON(authVerifyRequest),
-            expectedChallenge: challenge.challenge,
-            expectedOrigin: rpOrigin,
-            expectedRPID: rpID,
-            credential: {
-               publicKey: randomBytes(77),
-               id: 'AAAAAAAAAAAAAAAAAAAAAA',
-               counter: 0,
-               transports: ['internal'],
-            },
-         });
-      } catch {
-         /* expected */
-      }
-
-      // Jitter blurs the residual gap: empty vs populated DDB returns, etc
-      await setTimeout(randomInt(5, 45));
-      throw new AuthError();
+      return await _authFishingError(httpDetails, challenge.challenge);
    }
 
    const authenticator = credResult.data;
@@ -461,6 +436,38 @@ async function postAuthVerify(httpDetails: HttpDetails): Promise<Response> {
       content: responseContent,
       startSession: verifiedUser,
    };
+}
+
+// Timing parity for the credential-not-found branch.
+async function _authFishingError(httpDetails: HttpDetails, expectedChallenge: string): Promise<never> {
+   const { rpID, rpOrigin } = httpDetails;
+   const authVerifyRequest = httpDetails.body as api.AuthVerifyRequest;
+
+   try {
+      await getUnverifiedUser('AAAAAAAAAAAAAAAAAAAAAA', true);
+   } catch {
+      /* expected */
+   }
+   try {
+      await verifyAuthenticationResponse({
+         response: api.toAuthenticationResponseJSON(authVerifyRequest),
+         expectedChallenge,
+         expectedOrigin: rpOrigin,
+         expectedRPID: rpID,
+         credential: {
+            publicKey: randomBytes(77),
+            id: 'AAAAAAAAAAAAAAAAAAAAAA',
+            counter: 0,
+            transports: ['internal'],
+         },
+      });
+   } catch {
+      /* expected */
+   }
+
+   // Jitter blurs the residual gap: empty vs populated DDB returns, etc
+   await setTimeout(randomInt(5, 45));
+   throw new AuthError();
 }
 
 async function postPasskeyVerify(httpDetails: HttpDetails, verifiedUser: VerifiedUserItem): Promise<Response> {
@@ -757,7 +764,8 @@ async function _verifyRegistration(
 }
 
 // Creates the account's first authenticator and sets user's lastCredentialId.
-// Throws AuthError if a session started after unverifiedUser was read.
+// Throws AuthError if the user's session or authCount changed after unverifiedUser was read,
+// and ParamError if the account already has a passkey.
 async function _createFirstAuthenticator(
    httpDetails: HttpDetails,
    unverifiedUser: UnverifiedUserItem,
@@ -781,7 +789,7 @@ async function _createFirstAuthenticator(
                .set({ lastCredentialId: auth.credentialId })
                .add({ authCount: 1, passkeySetVersion: 1 })
                .where((attr, op) => `(${op.notExists(attr.lastCredentialId)} OR ${op.eq(attr.lastCredentialId, '')})`)
-               .where((attr, op) => op.eq(attr.authCount, authCount))
+               .where((attr, op) => op.eq(attr.authCount, unverifiedUser.authCount))
                .where((attr, op) => op.eq(attr.passkeySetVersion, passkeySetVersion))
                .commit(),
          ])
