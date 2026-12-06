@@ -5,7 +5,8 @@
   order, deletePasskey with the snapshot check, and the passkey lookup in verifyCookie on every
   authorized route. The variants conditional-session, versioned-sweep-conditional-writes and
   conditional-two-recoveries set COND_WRITES, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP and
-  FRESH_CONSISTENT, and the two that run recovery also set VERIFY_TX, which is the server code.
+  FRESH_CONSISTENT, and the two that run recovery also set VERIFY_TX, which is the server code. The
+  drop-* variants are the server code with the conditions in DROP removed.
 
   Legend: L = lastCredentialId, N = authCount, P = recoveryPubKey, written as the word set it
   hashes ("w0", then "w1" after a replacement). `users` is the latest Users record and `hist`
@@ -17,7 +18,10 @@
   conditional delete, which compares that binding with the (P, N) of the request's own Users read,
   made by the router before the handler runs. A cookie is the
   pair (L, N) it was derived from. Every token is usable by every handler: the properties are
-  about server state, not about who acts.
+  about server state, not about who acts. verifyCookie's Users read and its lookup of the session's
+  passkey are two DynamoDB commands taken as one step. A lookup made with the Users read accepts
+  every cookie that a later lookup would accept, since a deleted passkey never returns, so the
+  model's verifyCookie accepts at least what the server's does.
 
   Handlers, one label per DynamoDB operation:
     si   sign-in          M1 lookup; M3a lookup and M3b write in either order; M4 token
@@ -32,16 +36,22 @@
     cfb                   as read; query the passkeys; delete the queried ones; write L = none, N + 1;
                           store recover challenge bound to (P as read, N after the write)
     rva  recover/verify   the router's consistent read with L = none; consume the recover challenge
-    rvb                   against (P, N) as read; read the version; create r1 (rvb: r2) conditioned
-                          on the version, back to the read when it moved; write L = r1, N + 1; token
-    obs_* observers       one consistent verification per token holder; a request writes nothing,
-                          so one observer per token, scheduled anywhere, covers every placement
+    rvb                   against (P, N) as read; read the version; count the passkeys; create r1
+                          (rvb: r2) conditioned on the version, back to the read when it moved;
+                          write L = r1, N + 1; token
+    obs_* observers       one consistent verification for each of holders a, s and r; a request
+                          writes nothing, so one observer per token, scheduled anywhere, covers
+                          every placement. Holder q, the second recover/verify's cookie, has none:
+                          no variant runs logout together with a second recover/verify, and I4's
+                          part about passkeys a confirm deleted holds by construction for every
+                          cookie
   ACTIVE selects the handlers of a variant; an inactive handler never starts.
   COND_WRITES makes the replace-words write, the passkey delete and the logout write conditional
   on the Users record still holding the (L, N) pair the cookie was verified against, and the
-  add-passkey create too unless CREATE_VERSION is set. Deleting the session's own passkey ends
-  the session in the same transaction as the delete. A logout whose condition fails writes
-  nothing and still completes.
+  add-passkey create too unless CREATE_VERSION is set. The passkey delete's transaction sets L and
+  N to the cookie's, or to none and N + 1 when the passkey is the session's own, so deleting the
+  session's passkey ends the session in the same transaction. A logout whose write does not commit
+  still completes.
   BLOCK_SIGNIN refuses a sign-in's Users write while a recovery is in progress, from recover3's
   session-clearing write until recover/verify's write, as a flag on the Users record would.
   VERSION_SWEEP gives the Users record a version that every passkey create and delete bumps in
@@ -54,7 +64,9 @@
   going back to the read otherwise. The commit carries no session condition.
   VERIFY_TX makes recover/verify's version read end the request unless L is none and N is still
   the router's, and makes its create one transaction with the session write, conditioned on the
-  version, L being none and N being the router's. A failed session condition ends the request.
+  version, L being none and N being the router's. A failed session condition ends the request. Its
+  passkey count, between the version read and the transaction, ends the request when any passkey
+  exists.
   STALE_LOOKUP makes verifyCookie's passkey lookup eventually consistent like its Users read: it
   may return any of the last STALE_WINDOW values of `auths`. Without it the lookup is consistent.
   FRESH_CONSISTENT keeps every verifyCookie read no older than the values current when the cookie
@@ -63,15 +75,26 @@
   of iat rounding and any instance clock skew; the model assumes it and cannot check it.
   The observers read consistently, so the properties they check are about requests made after
   the replicas have caught up.
+  DROP is the set of server-code conditions that a drop-* variant removes. logout_session,
+  replace_session and delete_session are those writes' conditions on the cookie's (L, N).
+  add_read_session is add passkey's check of the cookie's (L, N) at its version read, and
+  add_version the version condition of its create. sweep_session and sweep_version are the N and
+  version conditions of confirm's session-clearing write. verify_read_session is recover/verify's
+  check of L and N at its version read, verify_count its passkey count; verify_lempty,
+  verify_session and verify_version are the L, N and version conditions of its transaction.
   The variants and their expected outcomes are in the VARIANTS block at the end.
 *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS ACTIVE, STALE_WINDOW, COND_WRITES, BLOCK_SIGNIN, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP,
-          FRESH_CONSISTENT, VERIFY_TX
+          FRESH_CONSISTENT, VERIFY_TX, DROP
 
 ASSUME STALE_WINDOW \in Nat
 ASSUME {COND_WRITES, BLOCK_SIGNIN, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP, FRESH_CONSISTENT, VERIFY_TX} \subseteq BOOLEAN
+\* The conditions a mutation variant removes, empty for every other variant
+ASSUME DROP \subseteq {"logout_session", "replace_session", "delete_session", "add_read_session", "add_version",
+                       "sweep_session", "sweep_version", "verify_read_session", "verify_count", "verify_lempty",
+                       "verify_session", "verify_version"}
 
 NONE == "none"
 Holders == {"a", "s", "r", "q"}
@@ -103,16 +126,19 @@ variables
    issueH = [hld \in Holders |-> 1],
    issueA = [hld \in Holders |-> 1],
    bornDead = [hld \in Holders |-> FALSE],
-   loggedOut = {},
    evicted = {},
    accepted = <<>>,
+   \* Recover3 requests in the order their Users writes committed
+   rec3Done = <<>>,
    recWords = [r3 \in Rec3Ids |-> NONE],
-   revokedByReplace = {},
    replacedWords = {},
    deleteAllRids = {},
-   lastSweeper = NONE,
-   c1By = NONE,
-   rwBy = NONE,
+   \* For each recovery whose delete-all committed: the passkeys that existed, or whose add request had passed
+   \* verifyCookie, by that commit
+   sweptBefore = [r3 \in Rec3Ids |-> {}],
+   \* Recoveries whose recover/verify started a session
+   completed = {},
+   addAuthorized = FALSE,
    violations = {},
    seen = {};
 
@@ -130,13 +156,19 @@ define {
       IF ~STALE_LOOKUP THEN {auths}
       ELSE { authsHist[i] : i \in (IF FRESH_CONSISTENT THEN Max(AuthsOldest, issueA[h]) ELSE AuthsOldest)..Len(authsHist) }
    LiveTokens == { hld \in Holders : issued[hld] }
-   \* Flags for a recover/verify write of its passkey or session. S-R3: another recovery's delete-all
-   \* committed after this recovery's own. S-W1: a committed replace changed the words this recovery's
-   \* recover3 accepted, through a session on a passkey other than this request's own
-   RecoveryWriteFlags(rid, pk) ==
-      (IF lastSweeper # rid THEN {"recovery_after_later_sweep"} ELSE {})
-      \cup (IF rid \in revokedByReplace /\ rwBy # pk THEN {"replace_revokes_old_words"} ELSE {})
-   SessionCurrent(auth) == ~COND_WRITES \/ (users.L = auth.t.L /\ users.N = auth.t.N)
+   \* The condition `name` passes: its test holds, or DROP removes that condition
+   Checked(name, test) == name \in DROP \/ test
+   SessionCurrent(auth) == ~COND_WRITES \/ Matches(users, auth.t)
+   EverExisted == UNION { authsHist[i] : i \in 1..Len(authsHist) }
+   \* A recover3 committed its Users write after recovery rid's recover3 committed its own
+   LaterRecover3(rid) == \E i \in 1..Len(rec3Done) : rec3Done[i] = rid /\ i < Len(rec3Done)
+   \* I5 flag for a write that a cookie authorized. auth.t is the cookie's (L, N), or the pair that an
+   \* earlier write of the same request left
+   SessionWriteFlags(auth, flag) == IF Matches(users, auth.t) THEN {} ELSE {flag}
+   \* I6 and I8 flags for a write that recovery rid makes after its recover3: a later recover3 has
+   \* committed, or a committed replace changed the words rid's recover3 proved
+   RecoveryWriteFlags(rid, i6Flag, i8Flag) ==
+      (IF LaterRecover3(rid) THEN {i6Flag} ELSE {}) \cup (IF recWords[rid] \in replacedWords THEN {i8Flag} ELSE {})
 }
 
 \* verifyCookie: a Users read equal to the cookie, and a lookup that finds the session's passkey item
@@ -160,10 +192,10 @@ macro StartSession(pk, hld, rid) {
    issueA[hld] := Len(authsHist);
    bornDead[hld] := pk \notin auths;
    recovering := FALSE;
+   completed := completed \cup {rid};
    violations := violations
-      \cup RecoveryWriteFlags(rid, pk)
-      \cup (IF accepted[Len(accepted)] # rid THEN {"recoveries_interleave"} ELSE {})
-      \cup (IF "c1" \in auths /\ c1By \in evicted THEN {"passkey_survives_recovery"} ELSE {});
+      \cup RecoveryWriteFlags(rid, "I6_recover_verify", "I8_recover_verify")
+      \cup (IF accepted[Len(accepted)] # rid THEN {"recoveries_interleave"} ELSE {});
    seen := seen
       \cup {"recovery_done"}
       \cup (IF recWords[rid] = "w1" THEN {"recovery_done_new_words"} ELSE {})
@@ -206,13 +238,14 @@ variables loAuth = [t |-> NOTOK, snap |-> NOREC];
 {
 LO1: await self \in ACTIVE;
      VerifyCookie(loAuth);
-LO2: await userExists;
-     if (SessionCurrent(loAuth)) {
+\* The patch is conditioned on the Users item existing and, under COND_WRITES, on the cookie's (L, N). The
+\* request answers 200 whether or not the patch commits
+LO2: if (userExists /\ Checked("logout_session", SessionCurrent(loAuth))) {
+        violations := violations \cup SessionWriteFlags(loAuth, "I5_logout");
         with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
            users := newRec; hist := Append(hist, newRec);
         };
      };
-     loggedOut := loggedOut \cup {loAuth.t};
      seen := seen \cup {"logout_done"};
 }
 
@@ -221,12 +254,18 @@ variables apAuth = [t |-> NOTOK, snap |-> NOREC], apVer = 0;
 {
 PV1: await self \in ACTIVE;
      VerifyCookie(apAuth);
+     addAuthorized := TRUE;
+\* Under CREATE_VERSION, _getPasskeysState's consistent read: the request ends unless the cookie's (L, N)
+\* is current, and the version is read. The passkey count that follows enforces only MAX_PASSKEYS, which
+\* the model never reaches, so it has no step
 PV2: if (CREATE_VERSION) {
-        await userExists /\ Matches(users, apAuth.t);
+        await userExists /\ Checked("add_read_session", Matches(users, apAuth.t));
         apVer := credVersion;
-PV3:    if (userExists /\ credVersion = apVer) {
+\* The transaction creates c1 and bumps the version, conditioned on the version PV2 read and on the Users
+\* item existing. A failed condition goes back to PV2
+PV3:    if (userExists /\ Checked("add_version", credVersion = apVer)) {
+           violations := violations \cup SessionWriteFlags(apAuth, "I5_add_passkey");
            with (newAuths = auths \cup {"c1"}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
-           c1By := apAuth.t.L;
            credVersion := credVersion + 1;
            seen := seen \cup {"passkey_added"};
         } else {
@@ -235,8 +274,8 @@ PV3:    if (userExists /\ credVersion = apVer) {
         };
      } else {
         await SessionCurrent(apAuth);
+        violations := violations \cup SessionWriteFlags(apAuth, "I5_add_passkey");
         with (newAuths = auths \cup {"c1"}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
-        c1By := apAuth.t.L;
         credVersion := credVersion + 1;
         seen := seen \cup {"passkey_added"};
      };
@@ -247,12 +286,11 @@ variables rwAuth = [t |-> NOTOK, snap |-> NOREC];
 {
 RW1: await self \in ACTIVE;
      VerifyCookie(rwAuth);
-RW2: await userExists /\ SessionCurrent(rwAuth);
+RW2: await userExists /\ Checked("replace_session", SessionCurrent(rwAuth));
+     violations := violations \cup SessionWriteFlags(rwAuth, "I5_replace_words");
      with (oldP = users.P, newRec = [L |-> users.L, N |-> users.N, P |-> "w1"]) {
         users := newRec; hist := Append(hist, newRec);
-        rwBy := rwAuth.t.L;
         replacedWords := replacedWords \cup {oldP};
-        revokedByReplace := revokedByReplace \cup { rr3 \in Rec3Ids : recWords[rr3] = oldP };
      };
 }
 
@@ -262,13 +300,24 @@ variables dpAuth = [t |-> NOTOK, snap |-> NOREC], cid = NONE, dpAction = "keep";
 A1: await self \in ACTIVE;
     VerifyCookie(dpAuth);
     with (c \in {"c0", "c1"}) { cid := c; };
-A3: await SessionCurrent(dpAuth) /\ (~COND_WRITES \/ userExists);
+\* The transaction deletes the passkey, conditioned on it existing. Under COND_WRITES it also patches the
+\* Users item, conditioned on the cookie's (L, N): it bumps the version and sets L and N to the cookie's,
+\* or to none and N + 1 when the passkey is the session's own. dpAuth.t then holds the pair this write left
+A3: await Checked("delete_session", SessionCurrent(dpAuth)) /\ (~COND_WRITES \/ userExists);
     if (cid \in auths) {
+       violations := violations \cup SessionWriteFlags(dpAuth, "I5_delete_passkey");
        with (newAuths = auths \ {cid}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
        credVersion := credVersion + 1;
-       if (COND_WRITES /\ dpAuth.snap.L = cid) {
-          with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
-             users := newRec; hist := Append(hist, newRec);
+       if (COND_WRITES) {
+          with (own = (dpAuth.snap.L = cid)) {
+             with (newRec = [L |-> IF own THEN NONE ELSE dpAuth.t.L,
+                             N |-> IF own THEN dpAuth.t.N + 1 ELSE dpAuth.t.N,
+                             P |-> users.P]) {
+                if (~Matches(users, newRec)) {
+                   users := newRec; hist := Append(hist, newRec);
+                };
+                dpAuth.t := [L |-> newRec.L, N |-> newRec.N];
+             };
           };
        };
     } else {
@@ -277,12 +326,14 @@ A3: await SessionCurrent(dpAuth) /\ (~COND_WRITES \/ userExists);
 A4: dpAction := IF auths = {} THEN "deleteUser" ELSE IF dpAuth.snap.L = cid THEN "endSession" ELSE "keep";
 A5: if (dpAction = "deleteUser") {
        await userExists;
+       violations := violations \cup SessionWriteFlags(dpAuth, "I5_delete_passkey");
        userExists := FALSE;
        seen := seen \cup {"user_deleted"};
     } else {
        if (dpAction = "endSession") {
           if (~COND_WRITES) {
              await userExists;
+             violations := violations \cup SessionWriteFlags(dpAuth, "I5_delete_passkey");
              with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
                 users := newRec; hist := Append(hist, newRec);
              };
@@ -301,11 +352,14 @@ R1: await self \in ACTIVE /\ userExists;
     pRead := users.P;
     recWords[self] := users.P;
     accepted := Append(accepted, self);
-    violations := violations \cup (IF users.P \in replacedWords THEN {"old_words_accepted"} ELSE {});
+    violations := violations \cup (IF users.P \in replacedWords THEN {"I8_recover3"} ELSE {});
+\* _setLastCredential's patch, conditioned only on the Users item existing
 R2: await userExists;
+    violations := violations \cup (IF recWords[self] \in replacedWords THEN {"I8_recover3"} ELSE {});
     with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
        users := newRec; hist := Append(hist, newRec); nAfter3 := newRec.N;
     };
+    rec3Done := Append(rec3Done, self);
     recovering := TRUE;
 R3: chals := chals \cup {[purpose |-> "confirm", rec3 |-> self, P |-> pRead, N |-> nAfter3, len |-> Len(hist)]};
 }
@@ -331,22 +385,32 @@ C1: if (cChal \in chals /\ cChal.P = cSnap.P /\ cChal.N = cSnap.N) {
 C2: await userExists;
     snapVer := credVersion; snapN := users.N;
 C2q: snapAuths := auths;
-C3: with (newAuths = auths \ snapAuths) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
+\* The server sends no batch delete for an empty query, and deleting passkeys that are already gone
+\* changes nothing, so only a delete that removes a passkey counts as a write
+C3: if (snapAuths \cap auths # {}) {
+       violations := violations \cup RecoveryWriteFlags(cRid, "I6_confirm", "I8_confirm");
+    };
+    with (newAuths = auths \ snapAuths) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
     if (~VERSION_SWEEP) { credVersion := credVersion + 1; };
     evicted := evicted \cup snapAuths;
     deleteAllRids := deleteAllRids \cup {cRid};
+\* The Users patch adds 1 to N, under VERSION_SWEEP in a transaction conditioned on the version and N that
+\* C2 read, which also bumps the version; the recover challenge binds C2's N + 1, as the code computes it
 C4: await userExists;
     if (~VERSION_SWEEP) {
+       violations := violations \cup RecoveryWriteFlags(cRid, "I6_confirm", "I8_confirm");
        with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
           users := newRec; hist := Append(hist, newRec); nAfterC := newRec.N;
        };
-       lastSweeper := cRid;
-    } else if (credVersion = snapVer /\ users.N = snapN) {
-       with (newRec = [L |-> NONE, N |-> snapN + 1, P |-> users.P]) {
-          users := newRec; hist := Append(hist, newRec); nAfterC := newRec.N;
+       sweptBefore[cRid] := EverExisted \cup (IF addAuthorized THEN {"c1"} ELSE {});
+    } else if (Checked("sweep_version", credVersion = snapVer) /\ Checked("sweep_session", users.N = snapN)) {
+       violations := violations \cup RecoveryWriteFlags(cRid, "I6_confirm", "I8_confirm");
+       with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
+          users := newRec; hist := Append(hist, newRec);
        };
+       nAfterC := snapN + 1;
        credVersion := credVersion + 1;
-       lastSweeper := cRid;
+       sweptBefore[cRid] := EverExisted \cup (IF addAuthorized THEN {"c1"} ELSE {});
     } else {
        seen := seen \cup {"sweep_retried"};
        goto C2;
@@ -374,17 +438,23 @@ V1: if (vChal \in chals /\ vChal.P = vSnap.P /\ vChal.N = vSnap.N) {
     };
 \* _getPasskeysState's consistent read of the version. Under VERIFY_TX it ends the request unless L
 \* and N are still those of V0's read
-V2: if (~userExists \/ (VERIFY_TX /\ ~(users.L = NONE /\ users.N = vSnap.N))) {
+V2: if (~userExists \/ (VERIFY_TX /\ ~Checked("verify_read_session", users.L = NONE /\ users.N = vSnap.N))) {
        goto Done;
     } else {
        vVer := credVersion;
     };
+\* _checkAuthenticatorLimit's consistent count. Under VERIFY_TX its limit is one, so the request ends when
+\* any passkey exists. Without it the limit is MAX_PASSKEYS, which the model never reaches
+V2q: if (VERIFY_TX /\ ~Checked("verify_count", auths = {})) {
+        goto Done;
+     };
 \* The create transaction, conditioned on the version V2 read and on the Users item existing; a moved
 \* version goes back to V2. Under VERIFY_TX the same transaction starts the session, conditioned on L
 \* and N being those of V0's read, and a failed condition ends the request
-V2c: if (~userExists \/ (VERIFY_TX /\ ~(users.L = NONE /\ users.N = vSnap.N))) {
+V2c: if (~userExists \/ (VERIFY_TX /\ ~(Checked("verify_lempty", users.L = NONE)
+                                        /\ Checked("verify_session", users.N = vSnap.N)))) {
         goto Done;
-     } else if (credVersion # vVer) {
+     } else if (~Checked("verify_version", credVersion = vVer)) {
         seen := seen \cup {"recover_create_retried"};
         goto V2;
      } else if (VERIFY_TX) {
@@ -395,7 +465,7 @@ V2c: if (~userExists \/ (VERIFY_TX /\ ~(users.L = NONE /\ users.N = vSnap.N))) {
      } else {
         with (newAuths = auths \cup {myPk}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
         credVersion := credVersion + 1;
-        violations := violations \cup RecoveryWriteFlags(ridV, myPk);
+        violations := violations \cup RecoveryWriteFlags(ridV, "I6_recover_verify", "I8_recover_verify");
      };
 \* _setLastCredential: a Users write conditioned only on the item existing
 V3: await userExists;
@@ -406,8 +476,10 @@ process (Obs \in ObsIds)
 variables holder = HolderOf[self];
 {
 O1: await self \in ACTIVE /\ issued[holder] /\ userExists /\ Matches(users, tok[holder]) /\ tok[holder].L \in auths;
+    \* I3: the cookie's (L, N) verifies although the Users item had moved away from that pair before
     violations := violations
-       \cup (IF tok[holder] \in loggedOut THEN {"logout_session_verified"} ELSE {})
+       \cup (IF \E i \in 1..(Len(hist) - 1) : Matches(hist[i], tok[holder]) /\ ~Matches(hist[i + 1], tok[holder])
+             THEN {"I3_ended_session_verified"} ELSE {})
        \cup (IF tok[holder].L \in evicted THEN {"evicted_session_verified"} ELSE {});
     seen := seen \cup {"verified_" \o holder};
 }
@@ -415,13 +487,44 @@ O1: await self \in ACTIVE /\ issued[holder] /\ userExists /\ Matches(users, tok[
 \* BEGIN TRANSLATION
 \* END TRANSLATION
 
-\* Sanity: at most one cookie matches the Users record
-Inv_OneLive == Cardinality({hld \in Holders : issued[hld] /\ Matches(users, tok[hld])}) <= 1
-\* S-L1: the cookie that performed a logout never verifies again
-Inv_Logout == "logout_session_verified" \notin violations
-\* S-R1: once a confirm has deleted the passkeys, no session on one of them verifies. It holds by
-\* construction: the observer's lookup requires the session's passkey, and no evicted passkey returns
-Inv_RecoveryRevokes == "evicted_session_verified" \notin violations
+\* The properties named I<n> are numbered account invariants, each stated where it is defined. I5, I6
+\* and I8 are checked per handler, so that one handler's violation does not hide another's.
+
+\* I1, no orphan passkey: a passkey item exists only while its Users item exists
+Inv_I1_NoOrphanPasskey == userExists \/ auths = {}
+\* I2, one current session: at most one cookie matches the Users item's (L, N)
+Inv_I2_OneSession == Cardinality({hld \in Holders : issued[hld] /\ Matches(users, tok[hld])}) <= 1
+\* I3, an ended session stays ended: once the Users item's (L, N) moves away from a cookie's pair, a
+\* consistent check never accepts that cookie again, the cookie of a logout included
+Inv_I3_EndedSessionStaysEnded == "I3_ended_session_verified" \notin violations
+\* I4, no session on a deleted passkey: verifyCookie never accepts a cookie issued for a passkey that was
+\* already deleted, and a consistent check never accepts a session on a passkey a confirm deleted. The
+\* second part holds by construction, since the observer's lookup requires the session's passkey
+Inv_I4_NoSessionOnDeletedPasskey ==
+   {"deleted_passkey_session_accepted", "evicted_session_verified"} \cap violations = {}
+\* I5, session writes need a current session: a write that a cookie authorized commits only while the
+\* Users item holds that cookie's (L, N), or the pair that an earlier write of the same request left
+Inv_I5_Logout == "I5_logout" \notin violations
+Inv_I5_AddPasskey == "I5_add_passkey" \notin violations
+Inv_I5_ReplaceWords == "I5_replace_words" \notin violations
+Inv_I5_DeletePasskey == "I5_delete_passkey" \notin violations
+\* I6, one recovery at a time: a recovery's writes after its recover3 commit only while no later recover3
+\* has committed
+Inv_I6_Confirm == "I6_confirm" \notin violations
+Inv_I6_RecoverVerify == "I6_recover_verify" \notin violations
+\* I7, recovery evicts: once a recovery has completed, no passkey remains that existed, or whose add request
+\* had passed verifyCookie, when its delete-all committed
+Inv_I7_RecoveryEvicts == \A rid \in completed : auths \cap sweptBefore[rid] = {}
+\* I8, replaced words are dead: once a replacement commits, no recover3 accepts the replaced words, and no
+\* recovery whose recover3 accepted them writes
+Inv_I8_Recover3 == "I8_recover3" \notin violations
+Inv_I8_Confirm == "I8_confirm" \notin violations
+Inv_I8_RecoverVerify == "I8_recover_verify" \notin violations
+\* I12, N and v only increase
+Act_I12_CountersOnlyIncrease == [][users'.N >= users.N /\ credVersion' >= credVersion]_vars
+\* I17, L never changes alone: every write that changes L also increases N
+Act_I17_LChangesWithN == [][users'.L # users.L => users'.N > users.N]_vars
+
 \* S-B1, S-B2: a challenge is consumed only by a request whose Users read found the record unwritten
 \* since the challenge was stored. A write between that read and the consume goes undetected; the
 \* witnesses NoConfirmConsumeAfterWrite and NoRecoverConsumeAfterWrite show it is reachable, so each
@@ -430,23 +533,9 @@ Inv_ConfirmBinding == "confirm_binding" \notin violations
 Inv_RecoverBinding == "recover_binding" \notin violations
 \* S-B3 as first stated: a recovery cannot complete once a later recover3 was accepted. Violated: the
 \* later recover3 sits between its proof check and its write, which then ends the completed recovery's
-\* session. S-R3 is the guarantee that holds
+\* session. I6, which orders writes by committed recover3 writes rather than accepted proofs, is the
+\* guarantee to check instead
 Inv_NoInterleave == "recoveries_interleave" \notin violations
-\* S-R3: a recover/verify creates its passkey and starts its session only while its own recovery's
-\* delete-all is the latest one committed
-Inv_NoRecoveryAfterLaterSweep == "recovery_after_later_sweep" \notin violations
-\* S-W1: once a replace commits, a recovery whose recover3 accepted the replaced words creates no
-\* passkey and starts no session, unless the replace was made through a session on that recovery's own
-\* new passkey
-Inv_ReplaceRevokes == "replace_revokes_old_words" \notin violations
-\* S-W2: old words are not accepted after a replacement
-Inv_OldWordsRejected == "old_words_accepted" \notin violations
-\* S-R2: when a recovery completes, no passkey added by a session whose passkey it evicted remains
-Inv_NoPasskeySurvives == "passkey_survives_recovery" \notin violations
-\* S-X1: a cookie issued for a passkey that was already deleted is never accepted by verifyCookie
-Inv_DeletedPasskeySession == "deleted_passkey_session_accepted" \notin violations
-\* S-D1: once the user is deleted, no passkey item remains
-Inv_NoOrphanPasskey == userExists \/ auths = {}
 
 \* Witnesses, expected to be violated
 NoLogout == "logout_done" \notin seen
@@ -468,19 +557,34 @@ NoConfirmConsumeAfterWrite == "confirm_consumed_after_write" \notin seen
 NoRecoverConsumeAfterWrite == "recover_consumed_after_write" \notin seen
 
 (* VARIANTS
-DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE VERIFY_TX=FALSE
-unconditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} Inv_OneLive:holds Inv_Logout:holds Inv_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
-unconditional-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-unconditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","obs_a","obs_r"} Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:violated NoRecoveryDone:violated NoRecoveryAfterPartial:violated
-conditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_OneLive:holds Inv_Logout:holds Inv_DeletedPasskeySession:holds Inv_NoOrphanPasskey:holds NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated
-conditional-session-stale ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE Inv_OneLive:holds Inv_Logout:holds Inv_DeletedPasskeySession:violated Inv_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
-conditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:holds Inv_NoRecoveryAfterLaterSweep:holds NoRecoveryDone:violated NoRecoveryAfterPartial:violated NoSweepRetry:violated NoBothRecoveriesDone:violated NoConfirmConsumeAfterWrite:violated NoRecoverConsumeAfterWrite:violated
-conditional-two-recoveries-split-verify ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_ReplaceRevokes:violated Inv_NoRecoveryAfterLaterSweep:violated NoRecoverCreateRetry:violated NoBothRecoveriesDone:violated
-versioned-sweep-create-version ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE CREATE_VERSION=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-conditional-writes ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} COND_WRITES=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-conditional-writes-block-signin ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} COND_WRITES=TRUE BLOCK_SIGNIN=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-versioned-sweep ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:violated Inv_NoPasskeySurvives:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
-versioned-sweep-conditional-writes ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:holds Inv_DeletedPasskeySession:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoSweepRetry:violated
-versioned-sweep-conditional-writes-stale ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE VERIFY_TX=TRUE Inv_OneLive:holds Inv_RecoveryRevokes:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_OldWordsRejected:holds Inv_ReplaceRevokes:holds Inv_NoPasskeySurvives:holds Inv_DeletedPasskeySession:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE VERIFY_TX=FALSE DROP={}
+unconditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I1_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
+unconditional-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:violated Inv_I8_RecoverVerify:violated Inv_I7_RecoveryEvicts:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+unconditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","obs_a","obs_r"} Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:violated NoRecoveryDone:violated NoRecoveryAfterPartial:violated
+conditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:violated Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:violated Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated
+conditional-session-stale ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:violated Inv_I1_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
+conditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I6_Confirm:violated Inv_I6_RecoverVerify:violated Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:violated Inv_I8_Confirm:violated Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoveryDone:violated NoRecoveryAfterPartial:violated NoSweepRetry:violated NoBothRecoveriesDone:violated NoConfirmConsumeAfterWrite:violated NoRecoverConsumeAfterWrite:violated
+conditional-two-recoveries-split-verify ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:violated Inv_I6_RecoverVerify:violated NoRecoverCreateRetry:violated NoBothRecoveriesDone:violated
+versioned-sweep-create-version ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE CREATE_VERSION=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:violated Inv_I8_RecoverVerify:violated Inv_I7_RecoveryEvicts:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+conditional-writes ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} COND_WRITES=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:violated Inv_I8_RecoverVerify:violated Inv_I7_RecoveryEvicts:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+conditional-writes-block-signin ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} COND_WRITES=TRUE BLOCK_SIGNIN=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:violated Inv_I8_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+versioned-sweep ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:violated Inv_I8_RecoverVerify:violated Inv_I7_RecoveryEvicts:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+versioned-sweep-conditional-writes ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:violated Inv_I8_Confirm:violated Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:violated Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoSweepRetry:violated
+versioned-sweep-conditional-writes-stale ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE VERIFY_TX=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:violated Inv_I8_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
+drop-logout-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"logout_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:violated Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-replace-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"replace_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_ReplaceWords:violated Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-delete-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"delete_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:violated Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:violated Act_I17_LChangesWithN:violated
+drop-add-read-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"add_read_session"} Inv_I1_NoOrphanPasskey:violated Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-add-version ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"add_version"} Inv_I1_NoOrphanPasskey:violated Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-add-read-session-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"add_read_session"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:violated Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-add-version-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"add_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:violated Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-sweep-version ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"sweep_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-verify-count ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"verify_count"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-sweep-version-verify-count ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} VERSION_SWEEP=TRUE COND_WRITES=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"sweep_version","verify_count"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:violated Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-sweep-session ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"sweep_session"} Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-verify-read-session ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"verify_read_session"} Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-verify-lempty ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"verify_lempty"} Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-verify-session ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"verify_session"} Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-verify-version ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE DROP={"verify_version"} Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 END VARIANTS *)
 =============================================================================

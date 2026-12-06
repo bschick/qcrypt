@@ -36,14 +36,16 @@ it after any change to a handler's sequence of database operations, or to a mode
 | File | Contents |
 |---|---|
 | `Revoke.tla` | Sign-in racing a passkey deletion, and which routes must look up the session's passkey; its delete has no session condition unless `TX` is set |
-| `State.tla` | Sign-in, logout, add passkey, replace words, delete passkey, user delete, the three recovery handlers; switches select write disciplines (conditional writes, sign-in refused during a recovery, a versioned passkey sweep, a versioned create, recover/verify's create and session start in one transaction) and how `verifyCookie` reads (eventually consistent lookups, consistent reads for young cookies). The variants `conditional-session`, `versioned-sweep-conditional-writes` and `conditional-two-recoveries` model the server code |
-| `run.mjs` | Translates each model's PlusCal, runs TLC per variant and property, and checks the outcomes |
+| `State.tla` | Sign-in, logout, add passkey, replace words, delete passkey, user delete, the three recovery handlers; switches select write disciplines (conditional writes, sign-in refused during a recovery, a versioned passkey sweep, a versioned create, recover/verify's create and session start in one transaction) and how `verifyCookie` reads (eventually consistent lookups, consistent reads for young cookies). The variants `conditional-session`, `versioned-sweep-conditional-writes` and `conditional-two-recoveries` model the server code, and the `drop-*` variants the server code without one of its conditions |
+| `run.mjs` | Translates each model's PlusCal, runs TLC for each variant, once for the properties listed as holding and once for each other property, and checks the outcomes |
 | `RESULTS.md` | Each variant's outcomes and what each counterexample shows |
 
 Each model ends with a `VARIANTS` block: one line per variant with the constants that select
 it and the expected outcome of each property, `holds` or `violated`. A `DEFAULTS` line gives
-the constants every variant starts from. The runner writes one TLC configuration per variant
-and property, so the block is the whole specification of a run.
+the constants every variant starts from. The runner writes one TLC configuration per run, so
+the block is the whole specification of a run. The properties listed as holding share one run,
+since each would explore the whole state space. When that run finds a violation, the runner
+checks each of them again alone, so every outcome is reported.
 
 ## How the models are built
 
@@ -58,17 +60,26 @@ and property, so the block is the whole specification of a run.
   flags. They write nothing, so one observer per token, scheduled anywhere, covers every
   placement, and a loop would only multiply interleavings. TLC has no partial-order reduction;
   the number of free-running steps is what sets the cost.
-- Properties are invariants over flag sets that the steps fill in. Each invariant that should
+- Properties are invariants over flag sets that the steps fill in, and properties over each step,
+  named `Act_*`, such as authCount never decreasing; the runner checks an `Act_*` name as a TLC
+  `PROPERTY` and every other name as an `INVARIANT`. Each invariant that should
   hold is paired with a witness: an invariant that should be violated, whose counterexample
   shows that the behavior the proof is about is reachable. A variant whose witnesses stop being
   violated has lost coverage, not gained safety.
 - Variants that are expected to be violated stay in the block as regressions. They show that
   the model sees the behavior another variant's switch removes, which is what the ProVerif
   `MUT_*` variants do for the protocol.
-- Every run is bounded: one in-flight instance of each handler, except two each of recover3,
-  confirm and recover/verify in the two-recoveries variants, and a fixed set of passkeys and word
-  sets. The guarantee is for every interleaving within those bounds. Two requests on the same
-  route racing each other are explored only for those three handlers.
+- A `drop-*` variant of `State.tla` is a server-code variant with the conditions in the set `DROP`
+  removed, usually one. A property that holds in the server code and is violated without the
+  condition shows what the condition is for. When every outcome matches the server code's, no
+  checked property depends on the condition: another condition or step covers it, or the property
+  it would hold is already violated in the server code. A variant that removes two conditions
+  shows that each covers the other. Those results are rerun after every change to the handlers.
+- Every run is bounded: one in-flight instance of each handler, except two each of recover3 and
+  confirm in the two-recoveries variants and two of recover/verify in the conditional ones, and a
+  fixed set of passkeys and word sets. The guarantee is for every interleaving within those
+  bounds. Two requests on the same route racing each other are explored only for those three
+  handlers.
 
 **To add or change a property or variant:**
 1. Edit the model and its `VARIANTS` block.
@@ -112,9 +123,11 @@ model two recoveries finishing. `ACTIVE` picks the handlers of a variant. Five s
 write disciplines:
 - `COND_WRITES`: the replace write, the passkey delete and the logout write are conditioned on
   the Users record still holding the lastCredentialId and authCount the cookie was verified
-  against, and so is the add-passkey create unless `CREATE_VERSION` is set. Deleting the
-  session's own passkey ends the session in the same transaction; a logout whose condition
-  fails writes nothing.
+  against, and so is the add-passkey create unless `CREATE_VERSION` is set. The passkey delete's
+  transaction sets lastCredentialId and authCount to the cookie's values, or to none and
+  authCount + 1 when the passkey is the session's own, which ends the session in the same
+  transaction. The user delete that follows a last-passkey delete is conditioned only on the
+  user existing. A logout whose write fails still completes.
 - `BLOCK_SIGNIN`: no sign-in Users write between recover3's write and recover/verify's write.
 - `VERSION_SWEEP`: a passkey version on the Users record that every create and delete bumps.
   Confirm's delete-all reads the version and authCount, queries, batch-deletes, then clears the
@@ -123,8 +136,9 @@ write disciplines:
   cookie's session is no longer current, and commits only if the version is unchanged.
 - `VERIFY_TX`: recover/verify creates its passkey and starts its session in one transaction,
   conditioned on the version, an empty lastCredentialId and the authCount of the router's read.
-  Without it the create carries only the version condition and the session write follows
-  unconditionally, as in `conditional-two-recoveries-split-verify`.
+  Between its version read and the transaction it counts the passkeys, and it ends the request
+  when any exists. Without it the create carries only the version condition and the session
+  write follows unconditionally, as in `conditional-two-recoveries-split-verify`.
 
 Two switches select how `verifyCookie` reads:
 - `STALE_LOOKUP`: its passkey lookup is eventually consistent, like its Users read.
@@ -136,26 +150,32 @@ Two switches select how `verifyCookie` reads:
 The observers read consistently, so their properties are about requests made after the replicas
 have caught up. `verifyCookie` is the only read in these handlers that the server makes
 eventually consistent; the others in the server only fill responses (option lists, passkey and
-invitable lists), apart from the legacy `POST /v1/recover`, which is not modeled. S-R1 holds by
-construction, since an observer's lookup requires the session's passkey and an evicted passkey
-never returns. `PATCH /v1/user` and `PATCH /v1/passkeys/{credid}` are session-authorized writes
+invitable lists), apart from the legacy `POST /v1/recover`, which is not modeled. I4 for a
+passkey a confirm deleted holds by construction, since an observer's lookup requires the
+session's passkey and an evicted passkey never returns. `verifyCookie`'s Users read and its
+passkey lookup are one step. Since a deleted passkey never returns, a lookup taken with the Users
+read accepts every cookie a later lookup would, so the model accepts at least what the server
+does. `PATCH /v1/user` and `PATCH /v1/passkeys/{credid}` are session-authorized writes
 with no session condition and are not modeled; they change no security state.
 
 ## Summary of results
 
-`RESULTS.md` gives each variant's outcome and what each counterexample shows. The headline
-properties:
+`RESULTS.md` gives each variant's outcome and what each counterexample shows. The server code
+violates I5 for add passkey and for the user delete after a last-passkey delete, I6, and I8 for
+recover3 and confirm, and each of those counterexamples is a race in the current handlers. The
+headline properties:
 
 | ID | Property | Holds in | Violated, as expected, in |
 |---|---|---|---|
 | A-X1, A-X2 | No cookie made from a deleted passkey verifies, once the delete returned or once the item is gone (Revoke's lookup reads consistently) | `lookup-all-routes`, `transactions` | `no-lookup`; GET routes in `lookup-mutating` |
-| S-L1 | The cookie that performed a logout never verifies again | `unconditional-session`, `conditional-session`, `conditional-session-stale` | — |
-| S-R1 | No session on a passkey a confirm deleted verifies (by construction) | every variant with the `recovery` handlers | — |
+| I1 | A passkey item exists only while its Users item exists | `conditional-session` | `unconditional-session`, `conditional-session-stale`, `drop-add-read-session`, `drop-add-version` |
+| I2 | At most one cookie matches the Users item's (lastCredentialId, authCount) | every variant that checks it | — |
+| I3 | Once the Users item's pair moves away from a cookie's pair, a consistent check never accepts that cookie again | every session variant | `drop-delete-session` |
+| I4 | `verifyCookie` never accepts a cookie issued for a passkey that was already deleted, and no session on a passkey a confirm deleted verifies (by construction) | the server code | the `-stale` variants |
+| I5 | A write that a cookie authorized commits only while the Users item holds that cookie's pair | logout and replace words in the server code | add passkey in the server code; the user delete after a last-passkey delete in `conditional-session`; logout and replace words without their conditions |
+| I6 | A recovery's writes after its recover3 commit only while no later recover3 has committed | — | confirm and recover/verify in `conditional-two-recoveries`; recover/verify in `conditional-two-recoveries-split-verify` |
+| I7 | When a recovery completes, no passkey remains that existed, or whose add had passed `verifyCookie`, when its delete-all committed | the server code, `versioned-sweep-create-version`, `conditional-writes-block-signin` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `drop-add-read-session-recovery`, `drop-add-version-recovery`, `drop-sweep-version-verify-count` |
+| I8 | Once a replacement of the words commits, no recover3 accepts the replaced words, and no recovery whose recover3 accepted them writes | recover/verify in the server code and `conditional-writes-block-signin` | recover3 in every variant that runs recovery; confirm in the server code; recover/verify in the other variants that run recovery |
+| I12, I17 | authCount and the passkey version only increase; a write that changes lastCredentialId increases authCount | the server code | `drop-delete-session` |
 | S-B1, S-B2 | A confirm or recover challenge is consumed only by a request whose Users read found the record unwritten since the challenge was stored | every variant that runs recovery | — |
-| S-R3 | A recover/verify creates its passkey and starts its session only while its own recovery's delete-all is the latest one committed | `conditional-two-recoveries` | `conditional-two-recoveries-split-verify` |
-| S-W1 | Once a replace of the words commits, a recovery that accepted the replaced words creates no passkey and starts no session, unless the replace was made through that recovery's own new passkey | every variant with `COND_WRITES` that runs recovery, except `conditional-two-recoveries-split-verify` | `unconditional-recovery`, `unconditional-two-recoveries`, `versioned-sweep`, `versioned-sweep-create-version`, `conditional-two-recoveries-split-verify` |
-| S-W2 | Old words are not accepted after a replace | every variant with the `recovery` handlers | — |
-| S-R2 | A completed recovery leaves no passkey added by a session on an evicted passkey | `conditional-writes-block-signin`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes`, `versioned-sweep-conditional-writes-stale` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep` |
-| S-X1 | `verifyCookie` never accepts a cookie issued for a passkey that was already deleted | `conditional-session`, `versioned-sweep-conditional-writes` | `conditional-session-stale`, `versioned-sweep-conditional-writes-stale` |
-| S-D1 | Once the user is deleted, no passkey item remains | `conditional-session` | `unconditional-session`, `conditional-session-stale` |
 | S-B3 | A recovery does not complete once a later recover3 was accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`; the later recover3's write then ends the completed recovery's session |
