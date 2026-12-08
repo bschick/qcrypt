@@ -234,6 +234,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    }
 
    ngOnDestroy() {
+      this._clearPassword();
       if (this._signinDialogRef) {
          this._signinDialogRef.close();
          this._signinDialogRef = undefined;
