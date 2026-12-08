@@ -7,10 +7,10 @@ is the behavior its property names. Witnesses are invariants that are expected t
 their counterexamples show the behavior the proofs are about is reachable. Each variant's
 constants and expected outcomes are in the `VARIANTS` block of its model.
 
-All 46 variants pass. The whole run takes about 11 minutes with two TLC workers, since the
-properties a variant lists as holding share one TLC run. The largest single TLC run reaches 3.4
-million distinct states, in `conditional-two-recoveries-split-verify`, which takes about 100 s in
-all. Apart from the `-stale` variants of `State.tla`,
+All 52 variants pass. The whole run takes about 20 minutes with two TLC workers on a loaded
+four-core machine, since the properties a variant lists as holding share one TLC run. The largest
+single TLC run reaches 3.4 million distinct states, in `conditional-two-recoveries-split-verify`,
+which takes about 100 s on an idle machine and 270 s on that one. Apart from the `-stale` variants of `State.tla`,
 every outcome below is the same with `STALE_WINDOW = 0`, consistent reads only, because a stale
 verifyCookie read of an older Users value produces the same state as a read taken before the
 later writes. A stale passkey lookup has no such equivalent, which is what the `-stale` variants
@@ -58,10 +58,12 @@ the other fail, and every property holds without a per-request lookup.
 ## State model (`State.tla`)
 
 Sign-in, logout, add passkey, replace recovery words, delete passkey with the last-passkey user
-delete, recover3, confirm, recover/verify, and one consistent observer per token. Confirm and
-recover/verify consume their challenge against the router's Users read, made before the handler
-runs. Each variant activates the handlers its properties need. The handler set `recovery` below
-is sign-in, add passkey, replace words, recover3, confirm, recover/verify and all three observers.
+delete, recover3, confirm, recover/verify, link recovery, and one consistent observer per token.
+Confirm and recover/verify consume their challenge against the router's Users read, made before
+the handler runs. Each variant activates the handlers its properties need. The handler set
+`recovery` below is sign-in, add passkey, replace words, recover3, confirm, recover/verify and all
+three observers. The handler set `link` is sign-in, replace words, two link recoveries,
+recover/verify and all three observers, on an account that starts without words (`LEGACY`).
 
 | Variant | Handlers | Switches | What it models |
 |---|---|---|---|
@@ -85,9 +87,13 @@ is sign-in, add passkey, replace words, recover3, confirm, recover/verify and al
 | `write-path-recovery-stale` | `recovery` | as `write-path-session-stale` | the server code with every cookie's reads eventually consistent |
 | `write-path-two-recoveries` | as `conditional-two-recoveries` | as `write-path-session` | the server code |
 | `write-path-delete-recovery` | as `conditional-delete-recovery` | as `write-path-session` | the server code |
+| `write-path-link` | `link` | as `write-path-session`, plus LEGACY | the server code |
+| `write-path-link-add` | `link` with add passkey in place of the second link recovery | as `write-path-link` | the server code |
 
 Each `drop-*` variant is a server-code variant with the conditions in `DROP` removed, one except
-in `drop-sweep-version-verify-count`. It lists the properties that hold in the server-code variant,
+in the two `drop-sweep-version-verify-count` variants. The `sweep_*` conditions belong to the
+delete-all that confirm and link recovery share, so the plain names drop them for confirm and the
+`-link` names for link recovery. It lists the properties that hold in the server-code variant,
 because only those can show what a condition adds. In the table, a last-passkey delete is the
 transaction that deletes the user, and an other-passkey delete the one that writes the Users item.
 The recovery forms of the version and exists drops are not in the block, since their outcomes
@@ -102,40 +108,46 @@ match the session forms'.
 | `drop-delete-last-session` | `write-path-session` | the authCount condition of a last-passkey delete's user delete | I5 for delete passkey |
 | `drop-delete-last-version` | `write-path-session` | the version condition of that user delete | I1 |
 | `drop-delete-last-exists` | `write-path-session` | the exists condition of a last-passkey delete's passkey delete | I1 |
-| `drop-delete-other-session` | `write-path-session` | the authCount condition of an other-passkey delete's Users write | I3, I5 for logout, replace words and delete passkey, I12, I17 |
+| `drop-delete-other-session` | `write-path-session` | the authCount condition of an other-passkey delete's Users write | I5 for delete passkey |
 | `drop-delete-other-version` | `write-path-session` | the version condition of that write | none |
 | `drop-delete-other-exists` | `write-path-session` | the exists condition of an other-passkey delete's passkey delete | none |
 | `drop-add-session-recovery` | `write-path-recovery` | as `drop-add-session` | I5 for add passkey, I7 |
 | `drop-add-version-recovery` | `write-path-recovery` | as `drop-add-version` | none |
 | `drop-delete-last-session-recovery` | `write-path-delete-recovery` | as `drop-delete-last-session` | I5 for delete passkey |
-| `drop-delete-other-session-recovery` | `write-path-delete-recovery` | as `drop-delete-other-session` | I3, I5 for delete passkey, I12, I17 |
-| `drop-sweep-version` | `write-path-recovery` | the version condition of confirm's session-clearing write | none |
+| `drop-delete-other-session-recovery` | `write-path-delete-recovery` | as `drop-delete-other-session` | I5 for delete passkey |
+| `drop-sweep-version` | `write-path-recovery` | the version condition of confirm's delete-all | none |
 | `drop-verify-count` | `write-path-recovery` | recover/verify's passkey count | none |
-| `drop-sweep-version-verify-count` | `write-path-recovery` | both of the above | I7 |
-| `drop-sweep-session` | `write-path-two-recoveries` | the authCount condition of confirm's session-clearing write | none |
-| `drop-verify-read-session` | `write-path-two-recoveries` | recover/verify's session check at its version read | none |
-| `drop-verify-lempty` | `write-path-two-recoveries` | the empty-lastCredentialId condition of recover/verify's transaction | none |
-| `drop-verify-session` | `write-path-two-recoveries` | the authCount condition of that transaction | none |
+| `drop-sweep-version-verify-count` | `write-path-recovery` | both of the above | none |
+| `drop-sweep-session` | `write-path-two-recoveries` | the authCount condition of confirm's delete-all | I6 for confirm |
+| `drop-sweep-key` | `write-path-recovery` | the recoveryPubKey condition of confirm's delete-all | none |
+| `drop-recover3-key` | `write-path-recovery` | the recoveryPubKey condition of recover3's write | I8 for recover3 |
+| `drop-verify-session` | `write-path-two-recoveries` | the authCount condition of recover/verify's transaction | I6 for recover/verify |
 | `drop-verify-version` | `write-path-two-recoveries` | the version condition of that transaction | none |
+| `drop-sweep-session-link` | `write-path-link` | the authCount condition of link recovery's delete-all | I6 for link recovery |
+| `drop-sweep-key-link` | `write-path-link` | its recoveryPubKey condition | I9 |
+| `drop-sweep-version-link` | `write-path-link-add` | its version condition | none |
+| `drop-sweep-version-verify-count-link` | `write-path-link-add` | that and recover/verify's passkey count | I7 |
 
 | ID | Property | Holds in | Violated in |
 |---|---|---|---|
 | I1 | A passkey item exists only while its Users item exists | `write-path-session` and its `-stale` form, `write-path-delete-recovery`, `conditional-session`, and the `drop-*` variants not listed as violated | `unconditional-session`, `conditional-session-stale`, `conditional-delete-recovery`, `drop-delete-last-version`, `drop-delete-last-exists` |
 | I2 | At most one cookie matches the Users record's (lastCredentialId, authCount) | every variant that checks it | — |
-| I3 | Once the Users record's pair moves away from a cookie's pair, a consistent check never accepts that cookie again | every variant that checks it, except the two below | `drop-delete-other-session` and its recovery form |
+| I3 | Once the Users record's pair moves away from a cookie's pair, a consistent check never accepts that cookie again | every variant that checks it | — |
 | I4 | verifyCookie never accepts a cookie issued for a passkey that was already deleted. Once a confirm has deleted the passkeys, no session on one of them verifies; that part holds by construction, since the observer's lookup requires the session's passkey | every variant that checks it, except the `-stale` variants | `conditional-session-stale`, `versioned-sweep-conditional-writes-stale`, `write-path-session-stale`, `write-path-recovery-stale` |
-| I5, logout and replace words | The write commits only while the Users record holds the cookie's pair | `write-path-session` and its `-stale` form, `conditional-session`; replace words also in `write-path-recovery`, `write-path-two-recoveries`, `versioned-sweep-conditional-writes`; and the `drop-*` variants not listed as violated | `drop-logout-session`, `drop-replace-session`, `drop-delete-other-session` |
+| I5, logout and replace words | The write commits only while the Users record holds the cookie's pair | `write-path-session` and its `-stale` form, `conditional-session`; replace words also in `write-path-recovery`, `write-path-two-recoveries`, `write-path-link` and its add form, `versioned-sweep-conditional-writes`; and the `drop-*` variants not listed as violated | `drop-logout-session`, `drop-replace-session` |
 | I5, add passkey | The create commits only while the Users record holds the cookie's pair | `write-path-session` and its `-stale` form, `write-path-recovery`, `write-path-delete-recovery`, and the `drop-*` variants not listed as violated | `conditional-session`, `versioned-sweep-conditional-writes`, `conditional-delete-recovery`, `drop-add-session` and its recovery form |
 | I5, delete passkey | The passkey delete and the user delete commit only while the Users record holds the cookie's pair, or the pair the request's own transaction wrote | `write-path-session` and its `-stale` form, `write-path-delete-recovery`, and the `drop-*` variants not listed as violated | `conditional-session`, `conditional-delete-recovery`, `drop-delete-last-session` and `drop-delete-other-session` and their recovery forms |
-| I6, confirm and recover/verify | A recovery's writes after its recover3 commit only while no later recover3 has committed | — | `conditional-two-recoveries`, `write-path-two-recoveries`; recover/verify also in `conditional-two-recoveries-split-verify` |
-| I7 | When a recovery completes, no passkey remains that existed, or whose add had passed verifyCookie, when its delete-all committed | the `write-path-*` variants that check it, `conditional-writes-block-signin`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes` and its `-stale` form, `conditional-two-recoveries`, `conditional-delete-recovery`, and the `drop-*` variants not listed as violated | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `drop-add-session-recovery`, `drop-sweep-version-verify-count` |
-| I8, recover3 | Once a replacement of the words commits, no recover3 accepts the replaced words, and none whose proof checked them writes | — | every variant that checks it |
-| I8, confirm | Once a replacement commits, no confirm of a recovery whose recover3 accepted the replaced words deletes a passkey or writes | — | `write-path-recovery`, `write-path-two-recoveries`, `conditional-two-recoveries`, `versioned-sweep-conditional-writes` |
+| I6, confirm and recover/verify | A recovery's writes after its recover3 or link request commit only while no later recover3 or link request has committed | `write-path-two-recoveries`, `write-path-link` and its add form, and the `drop-*` variants not listed as violated | `conditional-two-recoveries`; recover/verify also in `conditional-two-recoveries-split-verify`; confirm in `drop-sweep-session`; recover/verify in `drop-verify-session` |
+| I6, link recovery | A link request's delete-all commits only while no recover3 or link request has committed since its read | `write-path-link` and its add form, and the `drop-*` variants not listed as violated | `drop-sweep-session-link` |
+| I7 | When a recovery completes, no passkey remains that existed, or whose add had passed verifyCookie, when its delete-all committed | the `write-path-*` variants that check it, `conditional-writes-block-signin`, `versioned-sweep-create-version`, `versioned-sweep-conditional-writes` and its `-stale` form, `conditional-two-recoveries`, `conditional-delete-recovery`, and the `drop-*` variants not listed as violated | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `drop-add-session-recovery`, `drop-sweep-version-verify-count-link` |
+| I8, recover3 | Once a replacement of the words commits, no recover3 accepts the replaced words, and none whose proof checked them writes | the `write-path-*` variants that check it, and the `drop-*` variants not listed as violated | every variant without `WRITE_PATH` that checks it, `drop-recover3-key` |
+| I8, confirm | Once a replacement commits, no confirm of a recovery whose recover3 accepted the replaced words deletes a passkey or writes | the `write-path-*` variants that check it, and the `drop-*` variants that check it | `conditional-two-recoveries`, `versioned-sweep-conditional-writes` |
 | I8, recover/verify | Once a replacement commits, no recover/verify of a recovery whose recover3 accepted the replaced words writes | the `write-path-*` variants that check it, `conditional-writes-block-signin`, `versioned-sweep-conditional-writes` and its `-stale` form, `conditional-two-recoveries`, `conditional-delete-recovery`, and the `drop-*` variants that check it | `unconditional-recovery`, `unconditional-two-recoveries`, `versioned-sweep`, `versioned-sweep-create-version`, `conditional-writes`, `conditional-two-recoveries-split-verify` |
-| I12, I17 | authCount and the passkey version only increase; a write that changes lastCredentialId increases authCount | every variant that checks them, except the two below | `drop-delete-other-session` and its recovery form |
+| I9 | No link request's delete-all commits once recoveryPubKey is set | `write-path-link` and its add form, and the `drop-*` variants not listed as violated | `drop-sweep-key-link` |
+| I12, I17 | authCount and the passkey version only increase; a write that changes lastCredentialId increases authCount | every variant that checks them | — |
 | S-B1, S-B2 | A confirm or recover challenge is consumed only by a request whose Users read found the record unwritten since the challenge was stored | every variant that runs recovery | — |
 | S-B3 | A recovery does not complete once a later recover3 has been accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`, `write-path-two-recoveries`, see below |
-| witnesses | logout done; user deleted; a passkey deleted with the session ended; a passkey deleted with the session kept; sign-in token verified; recovery done; done with new words; done after a partial confirm; recovered token verified; a cookie issued for an already deleted passkey; a passkey added; an add retried after the version moved; an add refused after authCount moved; a passkey delete retried after the version moved; a passkey delete refused after authCount moved; a delete-all retried; a recover/verify create retried after the version moved; both recoveries done; a confirm or recover challenge consumed after a write that followed the request's Users read | — | all, as expected |
+| witnesses | logout done; user deleted; a passkey deleted with the session ended; a passkey deleted with the session kept; sign-in token verified; recovery done; done with new words; done after a partial confirm; recovered token verified; a cookie issued for an already deleted passkey; a passkey added; an add retried after the version moved; an add refused after authCount moved; a passkey delete retried after the version moved; a passkey delete refused after authCount moved; a delete-all retried; a confirm's delete-all refused; a recover3 refused after a replacement; a recover/verify create retried after the version moved; a recover/verify create refused; a link recovery done; a link recovery refused; both recoveries done; a confirm or recover challenge consumed after a write that followed the request's Users read | — | all, as expected |
 
 The user-delete revocation property is structural in this encoding, since a consistent read of
 a deleted record fails, so it is covered by its witness only.
@@ -170,10 +182,12 @@ is conditioned on that later read, so it commits, and it binds A's recover chall
 authCount it wrote. A's recover/verify then consumes that challenge and its transaction's
 conditions hold, so A's recovery completes after B's recover3 committed (I6 for recover/verify).
 The I6 counterexample for recover/verify in `conditional-two-recoveries-split-verify` is the same.
-`write-path-two-recoveries` reaches the same states as `conditional-two-recoveries`, so its
-counterexamples are these. Its only handler on the write path is replace words, whose condition on
-authCount alone accepts the same writes as a condition on the pair, since every write that changes
-lastCredentialId also moves authCount.
+In `write-path-two-recoveries`, A's confirm conditions its delete-all on the authCount of its router
+read, so after B's recover3 the transaction fails with the version unchanged and the request ends.
+`drop-sweep-session` removes that condition and gives the I6 counterexample for confirm above.
+Recover/verify's transaction is likewise conditioned on its router read's authCount, and
+`drop-verify-session` gives the counterexample for recover/verify: A's recover/verify consumes its
+challenge, B's recover3 writes, and A's transaction commits.
 
 **The I8 counterexample for recover/verify (`conditional-two-recoveries-split-verify`).** It
 begins as above. B's confirm consumes its own challenge, its delete-all commits with nothing left
@@ -195,10 +209,12 @@ recover/verify: in the I6 counterexample, A's own confirm moved authCount past B
 before A's recover/verify read it. S-B1
 and S-B2 still hold only for the request's own read: the witnesses show a challenge consumed
 after a write that followed that read, which is why each write after a consume needs its own
-condition. Recover/verify's transaction carries one. Confirm's writes do not: its batch delete
-has no condition and its session write is conditioned on a later read, so a confirm whose router
-read preceded a later recover3 or a committed replace still deletes every passkey and ends the
-session. I6 and I8 for confirm check that, and both are violated in the server code.
+condition. Recover/verify's transaction carries one. Without `WRITE_PATH`, confirm's writes do
+not: its batch delete has no condition and its session write is conditioned on a later read, so a
+confirm whose router read preceded a later recover3 or a committed replace still deletes every
+passkey and ends the session. I6 and I8 for confirm check that, and both are violated in
+`conditional-two-recoveries`. In the server code, confirm's delete-all is one transaction
+conditioned on the router read's authCount and recoveryPubKey, and both hold.
 
 **In `conditional-writes`, I7 still fails** because a sign-in with the passkey about to be
 deleted can land between confirm's consume and its query, and that session is current when the
@@ -216,11 +232,14 @@ fails and the sweep queries again and deletes the new passkey. A create that com
 fails its own version condition, and its retry finds the session ended. I8 for recover/verify
 stays open there, since the replace write carries no condition.
 
-**The server code** (the `write-path-*` variants) puts logout, add passkey, replace words and
-delete passkey on one write path, with recover/verify's single transaction and the read rules of
-`verifyCookie`. It holds I1 to I5, I7, I8 for recover/verify, I12 and I17, and violates I6, and I8
-for recover3 and confirm, as the next paragraphs show. Every Users write of the four handlers is
-conditioned on the cookie's authCount, so a write whose session ended fails. For I1, a
+**The server code** (the `write-path-*` variants) puts logout, add passkey, replace words, delete
+passkey and the four recovery handlers on one write path, with the read rules of `verifyCookie`. It
+holds I1 to I9, I12 and I17. Every Users write of the four session handlers is conditioned on the
+cookie's authCount, so a write whose session ended fails. Recover3's write is conditioned on the
+recoveryPubKey it read, so after a replacement it fails (I8). Confirm's and link recovery's
+delete-all and recover/verify's transaction are conditioned on the authCount of the request's own
+read, so a later recover3, link request or sign-in makes them fail (I6), and the delete-all also on
+recoveryPubKey, so a replacement or a move to words makes it fail (I8, I9). For I1, a
 last-passkey delete removes the passkey and the user in one transaction, conditioned on the
 version it read before its count. An add that commits after that read moves the version, so the
 transaction fails and the delete counts again. An add whose Users write comes after the user
@@ -235,7 +254,11 @@ recovery (`conditional-delete-recovery`).
 The server code's witnesses show each code path is reached: a cookie issued for an already
 deleted passkey (a sign-in racing a delete), a committed add, an add retried, an add refused after
 authCount moved, a passkey delete retried after the version moved and one refused after authCount
-moved, a delete-all retried, and two recoveries completing in turn. The add's retry follows a
+moved, a delete-all retried, and two recoveries completing in turn. For the recovery handlers they
+show a confirm's delete-all refused after a later recover3, a recover3 refused after a replacement,
+a recover/verify refused after a later recover3, and a link recovery refused after a sign-in
+between its read and its delete-all, the case the harness's X5 runs on the handler. A delete-all
+retries after a second link request or an add moved the version. The add's retry follows a
 missing user in `write-path-session`, and in `write-path-recovery` a sweep that moved the version
 and authCount together, after which the add is refused. The add's version condition and the
 other-passkey delete's exists condition never decide an outcome within these bounds:
@@ -245,8 +268,8 @@ states of their server-code variants.
 Recover/verify's retry after a moved version is not reached in `write-path-recovery`, its
 `-stale` form, or `write-path-two-recoveries`. A passkey add moves the version alone, but it needs
 a session started after the recovery's read, which moved authCount. Every other write that moves
-the version also moves authCount. Either way the authCount check, at the version read or in the
-transaction, ends the request first. Recover/verify's passkey count never ends a request in these
+the version also moves authCount. Either way the transaction's authCount condition ends the
+request first. Recover/verify's passkey count never ends a request in these
 variants: `drop-verify-count` reaches exactly the states of `write-path-recovery`.
 
 **I5 for add passkey (`conditional-session`, `versioned-sweep-conditional-writes`,
@@ -272,17 +295,29 @@ passkey). In `write-path-delete-recovery` every property holds. The user delete 
 delete's own transaction, before any of the recovery's writes or not at all, and a recovery that
 starts after it finds no user.
 
-**I8 for recover3 (every variant that checks it).** Recover3 checks its proof against the
-words, a replace through a current session commits new words, and recover3's write, conditioned
-only on the user existing, ends that session. The confirm challenge it stores binds the replaced
-recoveryPubKey, so that recovery goes no further.
+**I8 for recover3 (every variant without `WRITE_PATH` that checks it, and `drop-recover3-key`).**
+Recover3 checks its proof against the words, a replace through a current session commits new
+words, and recover3's write, conditioned only on the user existing, ends that session. The confirm
+challenge it stores binds the replaced recoveryPubKey, so that recovery goes no further. In the
+server code the write is conditioned on the recoveryPubKey recover3 read, so it fails.
 
-**I8 for confirm.** In `write-path-recovery` and `versioned-sweep-conditional-writes`, recover3
-writes and confirm makes its router read. A sign-in on c0, which still exists, starts a session,
-and that session replaces the words. Confirm consumes its challenge against the router read, reads
-authCount after the replacement, and deletes c0. In `write-path-two-recoveries` and
-`conditional-two-recoveries`, B's confirm deletes the passkey that A's completed recovery created,
-after that passkey's session replaced the words.
+**I8 for confirm.** In `versioned-sweep-conditional-writes`, recover3 writes and confirm makes its
+router read. A sign-in on c0, which still exists, starts a session, and that session replaces the
+words. Confirm consumes its challenge against the router read, reads authCount after the
+replacement, and deletes c0. In `conditional-two-recoveries`, B's confirm deletes the passkey that
+A's completed recovery created, after that passkey's session replaced the words. In the server code
+the sign-in moves authCount past the router read's, so the delete-all fails.
+
+**Link recovery (`write-path-link`).** A link request reads the account consistently and requires
+no recoveryPubKey, then runs confirm's delete-all, conditioned on the authCount and the absent
+recoveryPubKey of that read. Without the authCount condition (`drop-sweep-session-link`), two link
+requests read the same account and both delete-alls commit, the second after the first (I6).
+Without the recoveryPubKey condition (`drop-sweep-key-link`), a replace sets words between the read
+and the delete-all, which then commits (I9); the recover challenge it stores binds no words, so its
+consume fails. A sign-in between the read and the delete-all moves authCount, so the delete-all
+fails; this is the harness's X5. A sign-in that looked up c0 before the delete-all and writes after
+it still issues a cookie for the deleted passkey, which verifyCookie refuses (I4), and makes the
+recovery's recover/verify fail. That is R22, accepted, and the witnesses keep it visible.
 
 **What the `drop-*` variants show.** The authCount conditions of the logout, the replace, the
 add and the last-passkey delete are each needed for I5: without one, that write commits after a
@@ -293,16 +328,13 @@ condition, an add that commits between the delete's version read and its transac
 passkey with no user. Without the exists condition, a delete of a passkey the account does not
 have counts the one passkey that remains and deletes the user with it.
 
-The other-passkey delete's Users write sets lastCredentialId and authCount to the cookie's
-values, or to none and the cookie's authCount + 1 when the passkey is the session's own. Without
-its authCount condition it writes an older pair back. A delete of c1 with a cookie for (c0, 0),
-after a sign-in moved authCount to 1, restores (c0, 0): that ended session verifies again (I3)
-and authCount moves back (I12). A delete of c0 with the same cookie writes (none, 1), which
-changes lastCredentialId and leaves authCount where the sign-in put it (I17). The sign-in's
-session has ended, but authCount still matches its cookie, so its logout and replace words pass
-their authCount conditions (I5 for logout and replace words). Every Users write's session
-condition checks only authCount, which is sound only while every write that changes
-lastCredentialId also moves authCount, as I17 states.
+The other-passkey delete's Users write bumps the version and, when the passkey is the session's
+own, ends the session with lastCredentialId none and authCount + 1. Without its authCount
+condition, a delete through a cookie for (c0, 0) commits after a sign-in or a recover3 moved
+authCount, and ends the newer session when it deletes c0 (I5 for delete passkey). Every Users
+write's session condition checks only authCount, which is sound only while every write that
+changes lastCredentialId also moves authCount, as I17 states; the session update functions that
+every such write uses keep it.
 
 The add's version condition and the other-passkey delete's version and exists conditions change
 no checked property, because each guards a case the model leaves out. The add's version condition
@@ -311,18 +343,26 @@ against a limit. The other-passkey delete's version condition makes the second o
 deletes count again, and the model runs one delete. Its exists condition refuses a delete of a
 passkey the account does not have, which changes no checked state while another passkey remains.
 
-Confirm's version condition and recover/verify's passkey count each cover the other for I7. An
-add authorized before the recovery fails its authCount condition once recover3 has written. A
-sign-in with c0 after recover3, before confirm deletes c0, starts a session whose add is
-authorized. Without the version condition, that add lands between confirm's query and its delete
-and survives the delete, and the count then ends recover/verify. Without the count, the version
-condition makes confirm query again and delete that passkey. With both removed, the recovery
-completes and keeps the added passkey (`drop-sweep-version-verify-count`).
+For confirm, the delete-all's version condition and recover/verify's passkey count never fail:
+`drop-sweep-version`, `drop-verify-count` and `drop-sweep-version-verify-count` reach exactly the
+states of `write-path-recovery`. An add between confirm's query and its delete-all needs a session
+current at that moment, and any session that could authorize one started after the router read,
+which moved authCount, so the delete-all fails on authCount first. For link recovery, whose read
+precedes any change to the session, the two cover each other for I7. An add through the session
+the link request found lands between its query and its delete-all. Without the version condition
+(`drop-sweep-version-link`), the added passkey survives the delete-all, and the count then ends
+recover/verify. Without the count, the version condition makes the delete-all query again and
+delete that passkey. With both removed, the recovery completes and keeps the added passkey
+(`drop-sweep-version-verify-count-link`).
 
-Confirm's authCount condition and the rest of recover/verify's conditions change no checked
-property. The properties they would hold are I6, and I8 for recover3 and confirm, which the server
-code already violates. `drop-verify-lempty` and `drop-verify-version` reach exactly the states of
-`write-path-two-recoveries`, so within these bounds those two conditions never fail.
+Confirm's and link recovery's authCount conditions are each needed for I6, recover/verify's
+authCount condition for I6, recover3's recoveryPubKey condition for I8, and link recovery's
+recoveryPubKey condition for I9. Confirm's recoveryPubKey condition changes nothing, as the plan
+expects: after recover3 no session exists, so a replacement needs a sign-in, which moves authCount,
+and `drop-sweep-key` reaches exactly the states of `write-path-recovery`. Recover/verify's version
+condition never fails either: `drop-verify-version` reaches exactly the states of
+`write-path-two-recoveries`, since nothing changes the passkeys during a recovery without moving
+authCount.
 
 **The `-stale` variants** give every cookie eventually consistent reads. In
 `conditional-session-stale` a sign-in checks c0, a delete removes c0 and ends that session, the
@@ -337,7 +377,8 @@ for a passkey confirm deleted, and a stale lookup accepts it (I4). With `VERIFY_
 sign-in's write lands after recover/verify's router read, and its cookie adds a passkey that the
 completed recovery keeps (I7) or replaces the words (I8). With `VERIFY_TX` on, the same write
 makes recover/verify's transaction fail its authCount condition, so that recovery does not
-complete and both hold. `write-path-recovery-stale` has the same outcomes. `FRESH_CONSISTENT`,
+complete and both hold. `write-path-recovery-stale` has the same outcomes, except that I8 for
+recover3 holds there. `FRESH_CONSISTENT`,
 no read older than the cookie's issue, removes the I4 and I1 violations. The server gets that
 floor by reading cookies younger than `RECENT_COOKIE_SEC` consistently, so the result rests on
 replica lag staying below that window, less the second of `iat` rounding and any instance clock
@@ -346,9 +387,9 @@ skew, which the model cannot check.
 ## Bounds
 
 Each variant has one in-flight instance of each active handler, except two recover3 and two
-confirm instances in the two-recoveries variants and two recover/verify instances in all of
-those but `unconditional-two-recoveries`. There are four
-passkey identities and two word sets. A variant with every handler active is not in the block:
+confirm instances in the two-recoveries variants, two recover/verify instances in all of
+those but `unconditional-two-recoveries`, and two link recoveries in `write-path-link` and its
+`drop-*` forms. There are four passkey identities and two word sets. A variant with every handler active is not in the block:
 its plain breadth-first search passes one hundred million states, which exceeds the disk a
 laptop gives TLC's state queue. Two requests on the same route racing each other are explored
-only for recover3, confirm and recover/verify.
+only for recover3, confirm, recover/verify and link recovery.

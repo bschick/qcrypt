@@ -20,7 +20,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
 
-import { Entity, Service, type EntityItem, type EntityRecord, type WhereCallback } from 'electrodb';
+import {
+   Entity,
+   Service,
+   type DataUpdateCallback,
+   type EntityItem,
+   type EntityRecord,
+   type UpdateData,
+   type WhereCallback,
+} from 'electrodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { CHALLENGE_TTL_SECS } from './consts';
 
@@ -419,3 +427,10 @@ export type VerifiedUserItem = EntityRecord<typeof Users> & {
    lastCredentialId?: string;
 };
 export type UsersWhere = WhereCallback<string, string, string, typeof Users.schema, EntityRecord<typeof Users>>;
+export type UsersUpdate = DataUpdateCallback<
+   string,
+   string,
+   string,
+   typeof Users.schema,
+   UpdateData<string, string, string, typeof Users.schema>
+>;
