@@ -608,6 +608,34 @@ describe('AuthenticatorService', () => {
          expect(paths.some((path) => path.endsWith('/recover/verify'))).toBe(false);
       });
 
+      it('halts before creating a passkey when registration offers a pinned account', async () => {
+         primeLocalStorage();
+         await login(true, userCred);
+         expect(service.halted).toBe(false);
+
+         const regOptions = (id: string) => ({
+            user: { id, name: 'second-user', displayName: 'second-user' },
+            challenge: bytesToBase64(getRandom(api.CHALLENGE_BYTES)),
+         });
+         let offered = regOptions(bytesToBase64(getRandom(cc.USERID_BYTES)));
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () => (url.pathname.endsWith('/reg/options') ? offered : sessionResponse),
+         }));
+         const ceremony = vi.spyOn(service, '_startRegistration').mockRejectedValue(new Error('no passkey ceremony'));
+
+         await expect(service.newUser('second-user', async () => 'accept')).rejects.toThrow();
+         expect(service.halted).toBe(false);
+         expect(ceremony).toHaveBeenCalledTimes(1);
+
+         offered = regOptions(userId);
+         await expect(service.newUser('second-user', async () => 'accept')).rejects.toThrow();
+         expect(service.halted).toBe(true);
+         expect(ceremony).toHaveBeenCalledTimes(1);
+         const paths = fetchMock.mock.calls.map((call) => (call[0] as URL).pathname);
+         expect(paths.some((path) => path.endsWith('/reg/verify'))).toBe(false);
+      });
+
       it('fails without halting when the account mode is absent or not a boolean', async () => {
          primeLocalStorage();
          await login(false, userCred);
@@ -2324,7 +2352,8 @@ describe('AuthenticatorService', () => {
       });
 
       it('a passkey abandoned during registration is signaled as unknown', async () => {
-         fetchMock.mockResolvedValue({ ok: true, json: async () => ({ user: { id: userId }, challenge: 'reg' }) });
+         const newUserId = bytesToBase64(getRandom(cc.USERID_BYTES));
+         fetchMock.mockResolvedValue({ ok: true, json: async () => ({ user: { id: newUserId }, challenge: 'reg' }) });
          const abandoned = { regResponse: { id: bytesToBase64(getRandom(cc.PKID_MIN_BYTES)) }, prfKey: null };
          // @ts-expect-error — exercising private path
          vi.spyOn(service, '_startRegistration').mockResolvedValueOnce(abandoned);

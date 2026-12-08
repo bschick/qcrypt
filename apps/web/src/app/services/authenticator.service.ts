@@ -1495,6 +1495,11 @@ export class AuthenticatorService {
             });
 
             const userId = this._getRegOptionsUserId(regOptions);
+
+            // A browser should never have a pin for a new account
+            if (localStorage.getItem(`${userId}${ACCOUNTPIN_KEY}`)) {
+               this._halt(`account creation returned pinned account ${userId}`);
+            }
             const recoveryInfo = newRecovery(userId, userCred);
             secret = recoveryInfo.recoverySecret;
 
