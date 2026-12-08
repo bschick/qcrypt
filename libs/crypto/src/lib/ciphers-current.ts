@@ -34,7 +34,7 @@ import {
    concatArrays,
    logError,
 } from './utils';
-import { type KeyProvider, PWDKeyProvider } from './keys';
+import { keyedHash, type KeyProvider, PWDKeyProvider } from './keys';
 import { WrongPasswordError, ModifiedDataError, ForgedDataError } from './errors';
 
 export enum CipherState {
@@ -94,9 +94,12 @@ export abstract class Ciphers {
    }
 
    protected _purge() {
-      this._keyProvider.purge();
-      this._reader.cleanup();
-      getSodium().stackzero();
+      try {
+         this._keyProvider.purge();
+         this._reader.cleanup();
+      } finally {
+         getSodium().stackzero();
+      }
    }
 
    public abstract protocolVersion(): number;
@@ -632,15 +635,12 @@ export class EncipherV8 extends Encipher {
       packer.ver = this.protocolVersion();
       packer.size = payloadBytes;
 
-      const sodium = getSodium();
       const sk = await this._keyProvider.getSigningKey();
-      const state = sodium.crypto_generichash_init(sk, cc.MAC_BYTES);
-      sodium.crypto_generichash_update(state, new Uint8Array(packer.buffer, cc.MAC_BYTES));
-      sodium.crypto_generichash_update(state, additionalData);
-      sodium.crypto_generichash_update(state, encryptedData);
-      sodium.crypto_generichash_update(state, this._lastMac);
-
-      const mac = sodium.crypto_generichash_final(state, cc.MAC_BYTES);
+      const mac = keyedHash(
+         sk,
+         [new Uint8Array(packer.buffer, cc.MAC_BYTES), additionalData, encryptedData, this._lastMac],
+         cc.MAC_BYTES,
+      );
       this._lastMac = mac;
       packer.offset = 0;
       packer.mac = mac;
@@ -1260,16 +1260,12 @@ export class DecipherV678 extends Decipher {
       const encVerBytes = numToBytes(this._blockData.ver, cc.VER_BYTES);
       const encSizeBytes = numToBytes(this._blockData.payloadSize, cc.PAYLOAD_SIZE_BYTES);
 
-      const sodium = getSodium();
       const sk = await this._keyProvider.getSigningKey();
-      const state = sodium.crypto_generichash_init(sk, cc.MAC_BYTES);
-      sodium.crypto_generichash_update(state, encVerBytes);
-      sodium.crypto_generichash_update(state, encSizeBytes);
-      sodium.crypto_generichash_update(state, this._blockData.additionalData);
-      sodium.crypto_generichash_update(state, this._blockData.encryptedData);
-      sodium.crypto_generichash_update(state, this._lastMac);
-
-      const testMac = sodium.crypto_generichash_final(state, cc.MAC_BYTES);
+      const testMac = keyedHash(
+         sk,
+         [encVerBytes, encSizeBytes, this._blockData.additionalData, this._blockData.encryptedData, this._lastMac],
+         cc.MAC_BYTES,
+      );
       const validMac: boolean = constantTimeCompare(this._blockData.mac, testMac);
 
       if (validMac) {

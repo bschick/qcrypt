@@ -37,6 +37,9 @@ const KDF_CTX_COMMIT_V7 = 'Cmit_Key';
 const KDF_INFO_SIGNING_V1 = 'cipherdata signing key';
 const KDF_INFO_HINT_V1 = 'hint encryption key';
 
+// The derivations below do not wipe libsodium's stack, so code outside libs/crypto must use
+// the versions in derive.ts.
+
 // Keyed hash over the values in order. The values are hashed as one concatenation with no
 // separators, so each value needs a fixed length or its own length field.
 export function keyedHash(
@@ -53,8 +56,14 @@ export function keyedHash(
    }
 
    const state = sodium.crypto_generichash_init(key, hashLength);
-   for (const value of values) {
-      sodium.crypto_generichash_update(state, value);
+   try {
+      for (const value of values) {
+         sodium.crypto_generichash_update(state, value);
+      }
+   } catch (err) {
+      // Make an otherwise ignored crypto_generichash_final call to wipe and free the state
+      sodium.crypto_generichash_final(state, hashLength);
+      throw err;
    }
    return ensureArrayBuffer(sodium.crypto_generichash_final(state, hashLength));
 }
