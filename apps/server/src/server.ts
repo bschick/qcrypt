@@ -40,6 +40,8 @@ import type {
    PublicKeyCredentialDescriptorJSON,
 } from '@simplewebauthn/server';
 
+import type { TransactionItem } from 'electrodb';
+
 import {
    Users,
    Authenticators,
@@ -51,6 +53,7 @@ import {
    type UnverifiedUserItem,
    type AuthItem,
    type InvitableItem,
+   type UsersWhere,
 } from './models';
 
 import { KMSClient, EncryptCommand, DecryptCommand, GenerateRandomCommand } from '@aws-sdk/client-kms';
@@ -243,28 +246,31 @@ async function getSession(_httpDetails: HttpDetails, verifiedUser: VerifiedUserI
    };
 }
 
-// Returns the patched record, or undefined if the patch was rejected. A patch is rejected
-// when matchSession is set and the user holds a different session.
-async function _patchUserRecord(
-   user: UnverifiedUserItem,
-   updates: Record<string, string | number>,
-   { matchSession = false, newAuth = false } = {},
-): Promise<UnverifiedUserItem | undefined> {
-   let patch = Users.patch({ userId: user.userId }).set(updates);
-   if (newAuth) {
-      patch = patch.add({ authCount: 1 });
+function _sessionUnchanged(user: UnverifiedUserItem): UsersWhere {
+   return (attr, op) => op.eq(attr.authCount, user.authCount);
+}
+
+function _sessionAndPasskeySetUnchanged(user: UnverifiedUserItem, passkeySetVersion: number): UsersWhere {
+   return (attr, op) => `${_sessionUnchanged(user)(attr, op)} AND ${op.eq(attr.passkeySetVersion, passkeySetVersion)}`;
+}
+
+async function _retryOnConflict<Result>(send: () => Promise<Result>): Promise<Result> {
+   let result: Result | undefined;
+   for (let attempt = 0; result === undefined && attempt < cc.RETRIES; attempt++) {
+      try {
+         result = await send();
+      } catch (err) {
+         if (!isTransactionConflict(err)) {
+            throw err;
+         }
+         await setTimeout(randomInt(5, 25));
+      }
    }
-   if (matchSession) {
-      patch = patch
-         .where((attr, op) => op.eq(attr.lastCredentialId, user.lastCredentialId!))
-         .where((attr, op) => op.eq(attr.authCount, user.authCount));
+
+   if (result === undefined) {
+      throw new TransactionError();
    }
-   const patched = await patch
-      .go({ response: 'all_new', returnOnConditionCheckFailure: true })
-      .catch((err: unknown) => {
-         throw isTransactionConflict(err) ? new TransactionError() : err;
-      });
-   return patched.rejected ? undefined : patched.data;
+   return result;
 }
 
 // authCount is incremented atomically so concurrent calls receive distinct values.
@@ -274,13 +280,18 @@ async function _setLastCredential(user: UnverifiedUserItem, credentialId: string
    }
 
    const lastCredentialId = credentialId ?? '';
-   const updated = await _patchUserRecord(user, { lastCredentialId }, { newAuth: true });
-   if (!updated) {
+   const updated = await _retryOnConflict(() =>
+      Users.patch({ userId: user.userId })
+         .set({ lastCredentialId })
+         .add({ authCount: 1 })
+         .go({ response: 'all_new', returnOnConditionCheckFailure: true }),
+   );
+   if (updated.rejected) {
       throw new AuthError();
    }
 
    user.lastCredentialId = lastCredentialId;
-   user.authCount = updated.authCount;
+   user.authCount = updated.data.authCount;
 }
 
 // Returns the passkey state for followup comparison
@@ -333,13 +344,15 @@ function buildChallenge(
 }
 
 async function deleteSession(_httpDetails: HttpDetails, verifiedUser: VerifiedUserItem): Promise<Response> {
-   const patched = await _patchUserRecord(
-      verifiedUser,
-      { lastCredentialId: '' },
-      { matchSession: true, newAuth: true },
+   const patched = await _retryOnConflict(() =>
+      Users.patch({ userId: verifiedUser.userId })
+         .set({ lastCredentialId: '' })
+         .add({ authCount: 1 })
+         .where(_sessionUnchanged(verifiedUser))
+         .go({ returnOnConditionCheckFailure: true }),
    );
 
-   if (!patched) {
+   if (patched.rejected) {
       console.log(`deleteSession skipped for ${verifiedUser.userId} due to changed session state`);
    }
 
@@ -412,14 +425,16 @@ async function postAuthVerify(httpDetails: HttpDetails): Promise<Response> {
 
    const verifiedUser = checkVerified(unverifiedUser, authenticator.userId);
 
-   const patchAuths = Authenticators.patch({
-      userId: authenticator.userId,
-      credentialId: authenticator.credentialId,
-   })
-      .set({
-         lastLogin: Date.now(),
+   const patchAuths = _retryOnConflict(() =>
+      Authenticators.patch({
+         userId: authenticator.userId,
+         credentialId: authenticator.credentialId,
       })
-      .go();
+         .set({
+            lastLogin: Date.now(),
+         })
+         .go(),
+   );
 
    await Promise.all([patchAuths, _setLastCredential(verifiedUser, authenticator.credentialId)]);
 
@@ -612,19 +627,21 @@ async function postRegVerify(httpDetails: HttpDetails, unverifiedUser: Unverifie
    // record is not automatically cleaned up by dynamoDB. Note that userCredEnc
    // has differnt content with and without PRF. With PRF it is client-side encrypted
    // (and userCredEncOld is empty) and without it is server-side encrypted
-   await Users.patch({
-      userId: unverifiedUser.userId,
-   })
-      .set({
-         verified: true,
-         prf: hasPrf,
-         userCredEnc,
-         userCredEncOld: userCredEncBackup,
-         userCredPubKey,
-         recoveryPubKey,
+   await _retryOnConflict(() =>
+      Users.patch({
+         userId: unverifiedUser.userId,
       })
-      .remove(['expiresAt'])
-      .go();
+         .set({
+            verified: true,
+            prf: hasPrf,
+            userCredEnc,
+            userCredEncOld: userCredEncBackup,
+            userCredPubKey,
+            recoveryPubKey,
+         })
+         .remove(['expiresAt'])
+         .go(),
+   );
 
    unverifiedUser.verified = true;
    unverifiedUser.prf = hasPrf;
@@ -821,10 +838,7 @@ async function _addAuthenticator(
    for (let attempt = 0; !created && attempt < cc.RETRIES; attempt++) {
       // Passkeys state is checked to ensure the session and count are unchanged between
       // this read and the update transaction to prevent races with concurrent actions.
-      const { passkeySetVersion, authCount, lastCredentialId } = await _getPasskeysState(verifiedUser.userId);
-      if (lastCredentialId !== verifiedUser.lastCredentialId || authCount !== verifiedUser.authCount) {
-         throw new AuthError();
-      }
+      const { passkeySetVersion } = await _getPasskeysState(verifiedUser.userId);
       await _checkAuthenticatorLimit(verifiedUser.userId);
 
       const result = await AccountService.transaction
@@ -833,14 +847,22 @@ async function _addAuthenticator(
             users
                .patch({ userId: verifiedUser.userId })
                .add({ passkeySetVersion: 1 })
-               .where((attr, op) => op.eq(attr.passkeySetVersion, passkeySetVersion))
-               .commit(),
+               .where(_sessionAndPasskeySetUnchanged(verifiedUser, passkeySetVersion))
+               .commit({ response: 'all_old' }),
          ])
          .go();
 
       created = !result.canceled;
       if (!created) {
          const [passkeyResult, usersResult] = result.data;
+         // If passkeySetVersion matches, it means the session changed rather than passkeySetVersion,
+         // so we abort the add
+         if (
+            usersResult.code === 'ConditionalCheckFailed' &&
+            usersResult.item?.passkeySetVersion === passkeySetVersion
+         ) {
+            throw new AuthError();
+         }
          await _passkeyCreateWait(passkeyResult.code, usersResult.code);
       }
    }
@@ -1228,17 +1250,14 @@ async function patchPasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUser
       throw new ParamError('invalid credential id');
    }
 
-   const patched = await Authenticators.patch({
-      userId: verifiedUser.userId,
-      credentialId: credId!,
-   })
-      .set({
-         description,
+   const patched = await _retryOnConflict(() =>
+      Authenticators.patch({
+         userId: verifiedUser.userId,
+         credentialId: credId!,
       })
-      .go({ returnOnConditionCheckFailure: true })
-      .catch((err: unknown) => {
-         throw isTransactionConflict(err) ? new TransactionError() : err;
-      });
+         .set({ description })
+         .go({ returnOnConditionCheckFailure: true }),
+   );
 
    if (patched.rejected) {
       throw new ParamError('description update failed');
@@ -1271,9 +1290,11 @@ async function patchUser(httpDetails: HttpDetails, verifiedUser: VerifiedUserIte
       throw new ParamError('reserved username prefix');
    }
 
-   const patched = await _patchUserRecord(verifiedUser, { userName });
+   const patched = await _retryOnConflict(() =>
+      Users.patch({ userId: verifiedUser.userId }).set({ userName }).go({ returnOnConditionCheckFailure: true }),
+   );
 
-   if (!patched) {
+   if (patched.rejected) {
       throw new ParamError('username update failed');
    }
 
@@ -1313,9 +1334,14 @@ async function putRecover3Key(httpDetails: HttpDetails, verifiedUser: VerifiedUs
       throw new ParamError(`unexpected recovery userCred ciphertext ${verifiedUser.userId}`);
    }
 
-   const patched = await _patchUserRecord(verifiedUser, updates, { matchSession: true });
+   const patched = await _retryOnConflict(() =>
+      Users.patch({ userId: verifiedUser.userId })
+         .set(updates)
+         .where(_sessionUnchanged(verifiedUser))
+         .go({ returnOnConditionCheckFailure: true }),
+   );
 
-   if (!patched) {
+   if (patched.rejected) {
       throw new AuthError();
    }
 
@@ -1532,45 +1558,77 @@ async function deletePasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUse
    let endSession = credId === verifiedUser.lastCredentialId;
    const lastCredentialId = endSession ? '' : verifiedUser.lastCredentialId;
    const authCount = endSession ? verifiedUser.authCount + 1 : verifiedUser.authCount;
-   const result = await AccountService.transaction
-      .write(({ users, authenticators }) => [
-         authenticators
-            .delete({ userId: verifiedUser.userId, credentialId: credId! })
-            .where((attr, op) => op.exists(attr.credentialId))
-            .commit(),
-         users
-            .patch({ userId: verifiedUser.userId })
-            .set({ lastCredentialId, authCount })
-            .add({ passkeySetVersion: 1 })
-            .where((attr, op) => op.eq(attr.lastCredentialId, verifiedUser.lastCredentialId!))
-            .where((attr, op) => op.eq(attr.authCount, verifiedUser.authCount))
-            .commit(),
-      ])
-      .go();
+   const passkeyPK = { userId: verifiedUser.userId, credentialId: credId! };
 
-   if (result.canceled) {
-      const [passkeyResult, usersResult] = result.data;
-      if (usersResult.code === 'ConditionalCheckFailed') {
-         throw new AuthError();
-      } else if (passkeyResult.code === 'ConditionalCheckFailed') {
-         throw new ParamError('authenticator not found');
-      } else if (passkeyResult.code === 'TransactionConflict' || usersResult.code === 'TransactionConflict') {
-         throw new TransactionError();
+   let auths: api.AuthenticatorInfoResponse[] = [];
+   let deleted = false;
+   for (let attempt = 0; !deleted && attempt < cc.RETRIES; attempt++) {
+      // Passkeys state is checked to ensure the session and count are unchanged between
+      // this read and the delete transaction to prevent races with concurrent actions.
+      const { passkeySetVersion } = await _getPasskeysState(verifiedUser.userId);
+      // force consistent read to capture recent passkey changes
+      auths = await loadAuthenticators(verifiedUser, true);
+
+      let result: { canceled: boolean; data: readonly TransactionItem<Partial<UnverifiedUserItem>>[] };
+      if (auths.length === 1) {
+         // If this is the last authenticator, delete the entire user identity with it
+         // and return unverified api.UserInfoResponse object
+         result = await AccountService.transaction
+            .write(({ users, authenticators }) => [
+               authenticators
+                  .delete(passkeyPK)
+                  .where((attr, op) => op.exists(attr.credentialId))
+                  .commit(),
+               users
+                  .delete({ userId: verifiedUser.userId })
+                  .where(_sessionAndPasskeySetUnchanged(verifiedUser, passkeySetVersion))
+                  .commit({ response: 'all_old' }),
+            ])
+            .go();
       } else {
-         throw new Error(`passkey delete failed: ${passkeyResult.code}, ${usersResult.code}`);
+         result = await AccountService.transaction
+            .write(({ users, authenticators }) => [
+               authenticators
+                  .delete(passkeyPK)
+                  .where((attr, op) => op.exists(attr.credentialId))
+                  .commit(),
+               users
+                  .patch({ userId: verifiedUser.userId })
+                  .set({ lastCredentialId, authCount })
+                  .add({ passkeySetVersion: 1 })
+                  .where(_sessionAndPasskeySetUnchanged(verifiedUser, passkeySetVersion))
+                  .commit({ response: 'all_old' }),
+            ])
+            .go();
+      }
+
+      deleted = !result.canceled;
+      if (!deleted) {
+         const [passkeyResult, usersResult] = result.data;
+         if (usersResult.code === 'ConditionalCheckFailed') {
+            // If passkeySetVersion matches, it means the session changed rather than passkeySetVersion,
+            // so we abort the delete
+            if (usersResult.item?.passkeySetVersion === passkeySetVersion) {
+               throw new AuthError();
+            }
+         } else if (passkeyResult.code === 'ConditionalCheckFailed') {
+            throw new ParamError('authenticator not found');
+         } else if (passkeyResult.code !== 'TransactionConflict' && usersResult.code !== 'TransactionConflict') {
+            throw new Error(`passkey delete failed: ${passkeyResult.code}, ${usersResult.code}`);
+         }
+         await setTimeout(randomInt(5, 25));
       }
    }
 
-   // force consistent read to capture delete
-   const auths = await loadAuthenticators(verifiedUser, true);
+   if (!deleted) {
+      throw new TransactionError();
+   }
 
    let response: api.UserInfoResponse = {
       verified: false,
    };
 
-   // If there are no authenticators remaining, delete the
-   // entire user identity and return unverified api.UserInfoResponse object
-   if (auths.length === 0) {
+   if (auths.length === 1) {
       const invitables = await Invitables.query
          .byUserId({
             userId: verifiedUser.userId,
@@ -1584,40 +1642,15 @@ async function deletePasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUse
          }
       }
 
-      // This transaction is only to surface conflicts with in-flight transactions for retry
-      let deleted = false;
-      for (let attempt = 0; !deleted && attempt < cc.RETRIES; attempt++) {
-         const result = await AccountService.transaction
-            .write(({ users }) => [
-               users
-                  .delete({ userId: verifiedUser.userId })
-                  .where((attr, op) => op.exists(attr.userId))
-                  .commit(),
-            ])
-            .go();
-
-         deleted = !result.canceled;
-         if (!deleted) {
-            const code = result.data[0].code;
-            if (code === 'ConditionalCheckFailed') {
-               throw new AuthError();
-            } else if (code === 'TransactionConflict') {
-               await setTimeout(randomInt(5, 25));
-            } else {
-               throw new Error(`user delete failed: ${code}`);
-            }
-         }
-      }
-
-      if (!deleted) {
-         throw new TransactionError();
-      }
       // Let this happen async
       recordEvent(EventNames.UserDelete, verifiedUser.userId, credId);
       endSession = true;
    } else {
       recordEvent(EventNames.RegDelete, verifiedUser.userId, credId);
-      response = await makeUserInfoResponse(verifiedUser, auths);
+      response = await makeUserInfoResponse(
+         verifiedUser,
+         auths.filter((auth) => auth.credentialId !== credId),
+      );
    }
 
    return { content: response, endSession };

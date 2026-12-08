@@ -24,6 +24,7 @@ import { describe, it, beforeAll, afterAll, expect } from 'vitest';
 import * as api from '@qcrypt/api';
 import WebAuthnEmulator from 'nid-webauthn-emulator';
 import {
+   addPasskey,
    registerTestUser,
    registerNewCredential,
    deleteJson,
@@ -329,12 +330,49 @@ export function coreSuite(prf: boolean): void {
             expect(res.status).toBe(404);
          });
 
-         it('should reject deleting an unknown passkey', async () => {
+         it('should reject deleting an unknown passkey from an account with one passkey', async () => {
             let res = await getJson(`/v1/user`, { 'x-csrf-token': csrfToken }, sessCookie);
             expect(res.status).toBe(200);
 
             res = await deleteJson(`/v1/passkeys/nfVho8Z8p3oEpOl8yvbh40`, { 'x-csrf-token': csrfToken }, sessCookie);
             expect(res.status).toBe(400);
+         });
+
+         it('should reject deleting an unknown passkey from an account with more than one passkey', async () => {
+            const other = await registerTestUser(prf);
+            let secondId = '';
+            try {
+               secondId = await addPasskey(other, other.csrf, other.cookie);
+               const res = await deleteJson(
+                  `/v1/passkeys/nfVho8Z8p3oEpOl8yvbh40`,
+                  { 'x-csrf-token': other.csrf },
+                  other.cookie,
+               );
+               expect(res.status).toBe(400);
+               await expectListedPasskeys('/v1/user', [other.credId, secondId], other.csrf, other.cookie);
+            } finally {
+               setSessionSigner(other.userId, other.userCred);
+               if (secondId) {
+                  await expectPasskeyDeleted(secondId, other.csrf, other.cookie);
+               }
+               await expectPasskeyDeleted(other.credId, other.csrf, other.cookie);
+               setSessionSigner(userId, userCred);
+            }
+         });
+
+         it('should list only the remaining passkeys after deleting one', async () => {
+            const other = await registerTestUser(prf);
+            try {
+               const secondId = await addPasskey(other, other.csrf, other.cookie);
+               const res = await deleteJson(`/v1/passkeys/${secondId}`, { 'x-csrf-token': other.csrf }, other.cookie);
+               expect(res.status).toBe(200);
+               const listed = res.data.authenticators.map((auth: api.AuthenticatorInfoResponse) => auth.credentialId);
+               expect(listed).toEqual([other.credId]);
+            } finally {
+               setSessionSigner(other.userId, other.userCred);
+               await expectPasskeyDeleted(other.credId, other.csrf, other.cookie);
+               setSessionSigner(userId, userCred);
+            }
          });
 
          it('should reject patching an unknown passkey', async () => {
