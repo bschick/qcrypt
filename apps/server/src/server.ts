@@ -516,11 +516,12 @@ async function postPasskeyVerify(httpDetails: HttpDetails, verifiedUser: Verifie
       throw new ParamError(`unexpected passkey userCred ciphertext ${verifiedUser.userId}`);
    }
 
-   const auth = await _addAuthenticator(
+   const auth = await _verifyRegResponse(
       httpDetails,
       verifiedUser,
       buildChallenge(addVerifyRequest.challenge, { purpose: 'add', user: verifiedUser }),
    );
+   await _addAuthenticator(verifiedUser, auth);
 
    // force consistent read to capture recent create authenticator
    const authenticators = await loadAuthenticators(verifiedUser, true);
@@ -581,7 +582,7 @@ async function postRegVerify(httpDetails: HttpDetails, unverifiedUser: Unverifie
       regVerifyRequest.recoverySignature,
    );
 
-   const auth = await _createFirstAuthenticator(
+   const auth = await _verifyRegResponse(
       httpDetails,
       unverifiedUser,
       buildChallenge(regVerifyRequest.challenge, { purpose: 'reg', user: unverifiedUser }),
@@ -644,34 +645,14 @@ async function postRegVerify(httpDetails: HttpDetails, unverifiedUser: Unverifie
       description: unverifiedUser.userName,
    }).go();
 
-   // Very important that we remove the expiresAt attribute so that the
-   // record is not automatically cleaned up by dynamoDB. Note that userCredEnc
-   // has differnt content with and without PRF. With PRF it is client-side encrypted
-   // (and userCredEncOld is empty) and without it is server-side encrypted
-   await _retryOnConflict(() =>
-      Users.patch({
-         userId: unverifiedUser.userId,
-      })
-         .set({
-            verified: true,
-            prf: hasPrf,
-            userCredEnc,
-            userCredEncOld: userCredEncBackup,
-            userCredPubKey,
-            recoveryPubKey,
-         })
-         .remove(['expiresAt'])
-         .go(),
-   );
-
-   unverifiedUser.verified = true;
-   unverifiedUser.prf = hasPrf;
-   unverifiedUser.userCredEnc = userCredEnc;
-   unverifiedUser.userCredPubKey = userCredPubKey;
-   unverifiedUser.recoveryPubKey = recoveryPubKey;
-
-   // should now be verified
-   const verifiedUser = checkVerified(unverifiedUser, auth.userId);
+   // Note that userCredEnc has differnt content with and without PRF. With PRF it is
+   // client-side encrypted (and userCredEncOld is empty) and without it is server-side encrypted
+   const verifiedUser = await _createFirstAuthenticator(unverifiedUser, auth, {
+      prf: hasPrf,
+      userCredEnc,
+      userCredEncOld: userCredEncBackup,
+      recoveryPubKey,
+   });
 
    // force consistent read to capture recent create
    const authenticators = await loadAuthenticators(verifiedUser, true);
@@ -702,13 +683,12 @@ async function postRecoverVerify(httpDetails: HttpDetails, unverifiedUser: Unver
       throw new ParamError(`unexpected passkey userCred ciphertext ${unverifiedUser.userId}`);
    }
 
-   const auth = await _createFirstAuthenticator(
+   const auth = await _verifyRegResponse(
       httpDetails,
       unverifiedUser,
       buildChallenge(recoverVerifyRequest.challenge, { purpose: 'recover', user: unverifiedUser }),
    );
-
-   const verifiedUser = checkVerified(unverifiedUser, auth.userId);
+   const verifiedUser = await _createFirstAuthenticator(unverifiedUser, auth);
 
    // force consistent read to capture just created authenticator
    const authenticators = await loadAuthenticators(verifiedUser, true);
@@ -726,7 +706,7 @@ async function postRecoverVerify(httpDetails: HttpDetails, unverifiedUser: Unver
    };
 }
 
-async function _verifyRegistration(
+async function _verifyRegResponse(
    httpDetails: HttpDetails,
    unverifiedUser: UnverifiedUserItem,
    check: Challenge,
@@ -801,31 +781,38 @@ async function _verifyRegistration(
    };
 }
 
-// Creates the account's first authenticator and sets user's lastCredentialId.
-// Throws AuthError if the user's session or authCount changed after unverifiedUser was read,
-// and ParamError if the account already has a passkey.
-async function _createFirstAuthenticator(
-   httpDetails: HttpDetails,
-   unverifiedUser: UnverifiedUserItem,
-   check: Challenge,
-): Promise<AuthItem> {
-   const auth = await _verifyRegistration(httpDetails, unverifiedUser, check);
+type RegistrationValues = Pick<UnverifiedUserItem, 'prf' | 'userCredEnc' | 'userCredEncOld' | 'recoveryPubKey'>;
 
+// Creates the account's first authenticator and sets user's lastCredentialId. To verify a new
+// user and create its first authenticator, call with `registration` set.
+async function _createFirstAuthenticator(
+   unverifiedUser: UnverifiedUserItem,
+   auth: AuthItem,
+   registration?: RegistrationValues,
+): Promise<VerifiedUserItem> {
    let created = false;
    for (let attempt = 0; !created && attempt < cc.RETRIES; attempt++) {
       const { passkeySetVersion } = await _getPasskeysState(unverifiedUser.userId);
       await _checkAuthenticatorLimit(unverifiedUser.userId, 1);
 
       const result = await AccountService.transaction
-         .write(({ users, authenticators }) => [
-            authenticators.create(auth).commit(),
-            users
+         .write(({ users, authenticators }) => {
+            let usersPatch = users
                .patch({ userId: unverifiedUser.userId })
                .data(_startSessionUpdate(auth.credentialId))
-               .add({ passkeySetVersion: 1 })
-               .where(_sessionAndPasskeySetUnchanged(unverifiedUser, passkeySetVersion))
-               .commit({ response: 'all_old' }),
-         ])
+               .add({ passkeySetVersion: 1 });
+            if (registration) {
+               // Very important that we remove the expiresAt attribute so that the
+               // record is not automatically cleaned up by dynamoDB
+               usersPatch = usersPatch.set({ ...registration, verified: true }).remove(['expiresAt']);
+            }
+            return [
+               authenticators.create(auth).commit(),
+               usersPatch
+                  .where(_sessionAndPasskeySetUnchanged(unverifiedUser, passkeySetVersion))
+                  .commit({ response: 'all_old' }),
+            ];
+         })
          .go();
 
       created = !result.canceled;
@@ -848,16 +835,16 @@ async function _createFirstAuthenticator(
    }
    unverifiedUser.lastCredentialId = auth.credentialId;
    unverifiedUser.authCount += 1;
-   return auth;
+   if (registration) {
+      unverifiedUser.verified = true;
+      unverifiedUser.prf = registration.prf;
+      unverifiedUser.userCredEnc = registration.userCredEnc;
+      unverifiedUser.recoveryPubKey = registration.recoveryPubKey;
+   }
+   return checkVerified(unverifiedUser, auth.userId);
 }
 
-async function _addAuthenticator(
-   httpDetails: HttpDetails,
-   verifiedUser: VerifiedUserItem,
-   check: Challenge,
-): Promise<AuthItem> {
-   const auth = await _verifyRegistration(httpDetails, verifiedUser, check);
-
+async function _addAuthenticator(verifiedUser: VerifiedUserItem, auth: AuthItem): Promise<void> {
    let created = false;
    for (let attempt = 0; !created && attempt < cc.RETRIES; attempt++) {
       // Passkeys state is checked to ensure the session and count are unchanged between
@@ -894,7 +881,6 @@ async function _addAuthenticator(
    if (!created) {
       throw new TransactionError();
    }
-   return auth;
 }
 
 async function _checkAuthenticatorLimit(userId: string, max: number = api.MAX_PASSKEYS): Promise<void> {

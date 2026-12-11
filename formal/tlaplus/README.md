@@ -37,6 +37,7 @@ it after any change to a handler's sequence of database operations, or to a mode
 |---|---|
 | `Revoke.tla` | Sign-in racing a passkey deletion, and which routes must look up the session's passkey; its delete has no session condition unless `TX` is set |
 | `State.tla` | Sign-in, logout, add passkey, replace words, delete passkey, user delete, recover3, confirm, recover/verify and link recovery; switches select write disciplines (the server's one write path, separate conditional writes, sign-in refused during a recovery, a versioned passkey sweep, a versioned create, recover/verify's create and session start in one transaction) and how `verifyCookie` reads (eventually consistent lookups, consistent reads for young cookies). The `write-path-*` variants model the server code, and the `drop-*` variants the server code without one of its conditions |
+| `Registration.tla` | Two reg/verify requests that answer one challenge, a stop before any command, then DynamoDB TTL and the users cleanse; switches select whether the first-passkey transaction also makes the account verified, whether a request may stop, and the conditions removed |
 | `run.mjs` | Translates each model's PlusCal, runs TLC for each variant, once for the properties listed as holding and once for each other property, and checks the outcomes |
 | `RESULTS.md` | Each variant's outcomes and what each counterexample shows |
 
@@ -69,19 +70,21 @@ checks each of them again alone, so every outcome is reported.
 - Variants that are expected to be violated stay in the block as regressions. They show that
   the model sees the behavior another variant's switch removes, which is what the ProVerif
   `MUT_*` variants do for the protocol.
-- A `drop-*` variant of `State.tla` is a server-code variant with the conditions in the set `DROP`
-  removed, usually one. A property that holds in the server code and is violated without the
-  condition shows what the condition is for. When every outcome matches the server code's, no
+- A `drop-*` variant of `State.tla` or `Registration.tla` is a server-code variant with the
+  conditions in the set `DROP` removed, usually one. A property that holds in the server code and
+  is violated without the condition shows what the condition is for. When every outcome matches
+  the server code's, no
   checked property depends on the condition: another condition or step covers it, the property it
   would hold is already violated in the server code, or the case it guards is outside the model,
-  such as the passkey limit or two concurrent deletes. A variant that removes two conditions
-  shows that each covers the other. Those results are rerun after every change to the handlers.
+  such as the passkey limit or two concurrent deletes. A variant that removes several conditions,
+  read with the variants that remove fewer, shows which conditions cover each other and which is
+  a second guard behind another. Those results are rerun after every change to the handlers.
 - Every run is bounded: one in-flight instance of each handler, except two each of recover3 and
   confirm in the two-recoveries variants, two of recover/verify in all of those but
   `unconditional-two-recoveries`, and two link recoveries in `write-path-link` and its `drop-*`
   forms, and a fixed set of passkeys and word sets. The guarantee is for every interleaving within
   those bounds. Two requests on the same route racing each other are explored only for those four
-  handlers.
+  handlers and, in `Registration.tla`, for reg/verify.
 
 **To add or change a property or variant:**
 1. Edit the model and its `VARIANTS` block.
@@ -181,6 +184,36 @@ read accepts every cookie a later lookup would, so the model accepts at least wh
 does. `PATCH /v1/user` and `PATCH /v1/passkeys/{credid}` are session-authorized writes
 with no session condition and are not modeled; they change no security state.
 
+## Registration model (`Registration.tla`)
+
+### What is modeled
+
+One account as reg/options leaves it: unverified, with expiresAt set, no passkey, and one stored
+reg challenge. Two reg/verify requests answer that challenge, each with its own passkey and its own
+values (userCredEnc, the public keys and `prf`). A request makes the router's consistent Users read,
+which must find the account unverified and without values. It then consumes the challenge, reads
+the passkey version, counts the passkeys, and commits the first-passkey transaction, conditioned on
+the authCount of its read and on the version. A failed transaction ends the request or goes back to
+the version read, as in `State.tla`. Once both requests have ended, one step deletes the Users item
+when it still has expiresAt or is unverified, which stands for DynamoDB TTL and the users cleanse.
+That step waits because a reg challenge lasts 300 seconds, while expiresAt is 24 hours after
+reg/options and the cleanse skips accounts younger than 6 hours. Three switches:
+- `ONE_TX`: the transaction also stores `verified` and the values and removes expiresAt, which is
+  the server code (`one-transaction`). Without it the transaction only starts the session, and a
+  second Users write stores them (`two-writes`).
+- `STOP`: a request may stop before any command after its first read: a Lambda timeout, a crash,
+  or a failed call to KMS.
+- `DROP`: the conditions removed. They are the challenge's single use, the transaction's authCount
+  and version conditions, and the passkey count.
+
+Registration is a separate model because it shares no step with `State.tla`, which starts from a
+registered account. No other request changes an unverified account's passkeys, authCount or
+version: the account's only reg challenge is stored when the account is created, and every other
+writer needs a verified account. Joining the two would multiply `State.tla`'s interleavings without
+adding one that either model lacks. The commands between the modeled ones, on AAGUIDs and
+Invitables and to KMS, change nothing the model holds, so a stop at one of them equals a stop
+before the next modeled command.
+
 ## Summary of results
 
 `RESULTS.md` gives each variant's outcome and what each counterexample shows. The server code holds
@@ -191,15 +224,17 @@ headline properties:
 | ID | Property | Holds in | Violated, as expected, in |
 |---|---|---|---|
 | A-X1, A-X2 | No cookie made from a deleted passkey verifies, once the delete returned or once the item is gone (Revoke's lookup reads consistently) | `lookup-all-routes`, `transactions` | `no-lookup`; GET routes in `lookup-mutating` |
-| I1 | A passkey item exists only while its Users item exists | the server code, `conditional-session` | `unconditional-session`, `conditional-session-stale`, `conditional-delete-recovery`, `drop-delete-last-version`, `drop-delete-last-exists` |
+| I1 | A passkey item exists only while its Users item exists | the server code, `conditional-session` | `unconditional-session`, `conditional-session-stale`, `conditional-delete-recovery`, `drop-delete-last-version`, `drop-delete-last-exists`; `two-writes` of `Registration.tla` |
 | I2 | At most one cookie matches the Users item's (lastCredentialId, authCount) | every variant that checks it | — |
 | I3 | Once the Users item's pair moves away from a cookie's pair, a consistent check never accepts that cookie again | every session variant | — |
 | I4 | `verifyCookie` never accepts a cookie issued for a passkey that was already deleted, and no session on a passkey a confirm deleted verifies (by construction) | the server code | the `-stale` variants |
 | I5 | A write that a cookie authorized commits only while the Users item holds that cookie's pair | logout, add passkey, replace words and delete passkey in the server code | add passkey and delete passkey in the separate conditional writes (`conditional-session`, `versioned-sweep-conditional-writes`, `conditional-delete-recovery`); each write without its authCount condition |
 | I6 | A recovery's writes after its recover3 or link request commit only while no later recover3 or link request has committed | the server code | confirm and recover/verify in `conditional-two-recoveries`; recover/verify in `conditional-two-recoveries-split-verify`; confirm, recover/verify and link recovery each without its authCount condition |
 | I7 | When a recovery completes, no passkey remains that existed, or whose add had passed `verifyCookie`, when its delete-all committed | the server code, `versioned-sweep-create-version`, `conditional-writes-block-signin` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `drop-add-session-recovery`, `drop-sweep-version-verify-count-link` |
-| I8 | Once a replacement of the words commits, no recover3 accepts the replaced words, and no recovery whose recover3 accepted them writes | the server code; recover/verify also in `conditional-writes-block-signin` | recover3 in every variant without `WRITE_PATH`, and in the server code without its recoveryPubKey condition; confirm in `conditional-two-recoveries` and `versioned-sweep-conditional-writes`; recover/verify in the other variants that run recovery |
+| I8 | Once a replacement of the words commits, no recover3 accepts the replaced words, and no recovery whose recover3 accepted them writes | the server code; recover/verify also in `conditional-writes-block-signin` | recover3 in every variant without `WRITE_PATH`, and in the server code without its recoveryPubKey condition; confirm in `conditional-two-recoveries` and `versioned-sweep-conditional-writes`; recover/verify in the other variants that run recovery, and in the server code without its authCount condition and either its version condition or its passkey count |
 | I9 | Once recoveryPubKey is set, no link request's delete-all commits | the server code | link recovery without its recoveryPubKey condition |
 | I12, I17 | authCount and the passkey version only increase; a write that changes lastCredentialId increases authCount | every variant that checks them | — |
+| I13 | Registration gives the account exactly one passkey and stores its values once | the server code, also without any one of its conditions | `Registration.tla` without the challenge's single use and the authCount condition, once the version condition or the passkey count is also removed |
+| I18 | Only a verified account has a passkey | the server code | `two-writes` and `two-writes-no-stop` of `Registration.tla` |
 | S-B1, S-B2 | A confirm or recover challenge is consumed only by a request whose Users read found the record unwritten since the challenge was stored | every variant that runs recovery | — |
 | S-B3 | A recovery does not complete once a later recover3 was accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`, `write-path-two-recoveries`; the later recover3's write then ends the completed recovery's session |
