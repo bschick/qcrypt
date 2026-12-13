@@ -82,10 +82,10 @@ checks each of them again alone, so every outcome is reported.
 - Every run is bounded: one in-flight instance of each handler, except two each of recover3 and
   confirm in the two-recoveries variants, two of recover/verify in all of those but
   `unconditional-two-recoveries`, two link recoveries in `write-path-link` and its `drop-*`
-  forms, and two sign-ins in the `write-path-two-signins` variants, and a fixed set of passkeys and
-  word sets. The guarantee is for every interleaving within those bounds. Two requests on the same
-  route racing each other are explored only for those five handlers and, in `Registration.tla`, for
-  reg/verify.
+  forms, two sign-ins in the `write-path-two-signins` variants and two replaces in
+  `write-path-two-replaces-recovery`, and a fixed set of passkeys and word sets. The guarantee is
+  for every interleaving within those bounds. Two requests on the same route racing each other are
+  explored only for those six handlers and, in `Registration.tla`, for reg/verify.
 
 **To add or change a property or variant:**
 1. Edit the model and its `VARIANTS` block.
@@ -126,7 +126,8 @@ them, and one consistent observer per token. Confirm and recover/verify consume 
 against the router's consistent Users read, made before the handler runs, as `consumeChallenge`
 does, so a write between that read and the consume goes undetected. Two recover/verify instances,
 each with its own passkey and cookie, model two recoveries finishing, and two sign-in instances,
-each with its own cookie, model two sign-ins at once. `ACTIVE` picks the handlers
+each with its own cookie, model two sign-ins at once, and two replace instances, each writing its
+own words, model two replaces in one session. `ACTIVE` picks the handlers
 of a variant, and `LEGACY` starts the account without recovery words, which link recovery
 requires. Six switches select write disciplines:
 - `WRITE_PATH`: logout, add passkey, replace words and delete passkey are on the server's one
@@ -187,33 +188,22 @@ does.
 
 ### What is not modeled
 
-- **The renames.** `PATCH /v1/user` and `PATCH /v1/passkeys/{credid}` are session-authorized
-  writes with no session condition. A rename can commit after its session ended, or through a
-  cookie whose eventually consistent read has not yet seen the end. This is accepted, because a
-  passkey's description and the user's name are not security state. `GET /v1/passkeys/options`
-  stores an add challenge the same way; redeeming it is add passkey, whose write is conditioned
-  on the cookie's authCount.
-- **Retry limits.** A modeled handler goes back to its read without limit. The server stops after
-  three attempts and answers 409. A failed attempt writes nothing, so a request that stops leaves
-  the state the model reaches when that request never takes its next step.
-- **The operator routes.** `postConsistency` (the authenticators, users and invitables cleanses),
-  `postCleanupTestUsers` and `postMunge` in `internal.ts` are not reachable through the public
-  edge; an operator runs them. They are best-effort: they break nothing that is not already broken,
-  and what one run misses a later run removes. They carry no write conditions, and the cleanups
-  protect new accounts at their read, by deleting only items older than 6 hours.
-  - The users cleanse deletes an account its scan found unverified. Only the account's reg/verify
-    verifies it, within the reg challenge's 300 seconds, so no request can verify an account that
-    old. `Registration.tla` models this step together with DynamoDB TTL.
-  - The authenticators and invitables cleanses delete an item whose Users item their read did not
-    find, so the item was already an orphan: the read is eventually consistent, but an item older
-    than 6 hours belongs to a Users item at least as old, and a deleted Users item never returns.
-  - `postCleanupTestUsers` deletes only accounts with a reserved test name, at most 50 per call,
-    then runs the authenticators sweep on them with the same age filter. Their younger passkeys
-    stay orphans until a later cleanse.
-  - `postMunge` sets the passkey version to 0 on each Users item whose scan found none. No request
-    writes the version on an item that lacks it, since each conditions its write on the version it
-    read, a condition that fails when the attribute is missing. So nothing moves the version
-    between the scan and the patch.
+- **The renames.** `PATCH /v1/user` and `PATCH /v1/passkeys/{credid}` have no session condition,
+  so a rename can commit after its session ended. Names are not security state.
+  `GET /v1/passkeys/options` stores an add challenge the same way; add passkey's write checks the
+  session.
+- **Retry limits.** The model retries without limit; the server answers 409 after three attempts.
+  A failed attempt writes nothing, so that matches a request that never takes its next step.
+- **The operator routes** in `internal.ts` (`postConsistency`, `postCleanupTestUsers`, `postMunge`)
+  are run by an operator, not through the public edge. They are best-effort: what one run misses,
+  a later run removes. The cleanups skip items younger than 6 hours.
+  - The users cleanse deletes only unverified accounts, and no request can verify an account that
+    old. `Registration.tla` models it.
+  - The authenticators and invitables cleanses delete only items whose user is gone.
+  - `postCleanupTestUsers` deletes only reserved test accounts, at most 50 per call; a later
+    cleanse removes their younger passkeys.
+  - `postMunge` sets a missing passkey version to 0. No request writes the version on an item
+    that lacks it, since each conditions that write on the version it read.
 
 ## Registration model (`Registration.tla`)
 
