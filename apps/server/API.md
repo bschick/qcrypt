@@ -12,7 +12,6 @@ This document provides documentation for the passkey-based authentication server
 - **Authorization:** Not required
 - **Description:** Start registration of a new user and returns registration options for creating a passkey.
 - **Request Body:** A JSON object with `userName` and `userCredPubKey` keys. Example: `{"userName": "New User", "userCredPubKey": "base64key"}`. User name must be greater than 5 and less than 32 characters and may not contain HTML tags. `userCredPubKey` is the ML-DSA-65 public key derived from the user credential the client generated for the new account. `/v1/reg/verify` must carry a proof made with that user credential.
-- **Read consistency:** Not applicable. Options are built for the user this call creates.
 - **Responses:**
   - `200 OK`: A SimpleWebAuthn/server [`PublicKeyCredentialCreationOptionsJSON`](#publickeycredentialcreationoptionsjson) JSON object.
   - `400 Bad Request`: The body is not valid JSON.
@@ -26,7 +25,6 @@ This document provides documentation for the passkey-based authentication server
 - **Authorization:** Not required
 - **Description:** Verifies a registration response from a client, creating a new user and passkey. Response contains a `csrf` token that must be sent in the `x-csrf-token` header for authorized requests.
 - **Request Body:** A [`RegVerify`](#regverify) object created by the client from the previous POST to `/v1/reg/options`: the SimpleWebAuthn/client `RegistrationResponseJSON` response, `userId`, `challenge`, `recoveryPubKey`, `recoveryTimestamp`, `recoverySignature`, and either the plaintext `userCred` or the client-encrypted credential fields `passkeyUserCredEnc` and `recoveryUserCredEnc`.
-- **Read consistency:** Consistent.
 - **Responses:**
   - `200 OK`: A [`LoginUserInfo`](#loginuserinfo) JSON object including `csrf` and session cookie.
   - `400 Bad Request`: The body is not valid JSON.
@@ -41,7 +39,6 @@ This document provides documentation for the passkey-based authentication server
 - **Authorization:** Not required
 - **Description:** Retrieves authentication options for a user. If a `userId` is sent in the request body, the response will include a list of allowed credentials for that user only.
 - **Request Body:** (optional) A JSON object with the `userId` of a user whose allowed credentials should be returned. Example: `{"userId": "base64id"}`.
-- **Read consistency:** Eventually consistent. `allowCredentials` may omit a passkey added moments earlier or list one just deleted.
 - **Responses:**
   - `200 OK`: A SimpleWebAuthn/server [`PublicKeyCredentialRequestOptionsJSON`](#publickeycredentialrequestoptionsjson) JSON object.
   - `400 Bad Request`: The body is not valid JSON.
@@ -55,7 +52,6 @@ This document provides documentation for the passkey-based authentication server
 - **Authorization:** Not required
 - **Description:** Verifies an authentication response from a client and establishes a new user session. Response contains a `csrf` token that must be sent in a `x-csrf-token` header for authorized requests.
 - **Request Body:** The SimpleWebAuthn/client `AuthenticationResponseJSON` JSON object response & `challenge` created by client from previous POST to `/v1/auth/options`.
-- **Read consistency:** Consistent.
 - **Responses:**
   - `200 OK`: A [`LoginUserInfo`](#loginuserinfo) JSON object including `csrf` and session cookie.
   - `400 Bad Request`: The body is not valid JSON.
@@ -69,7 +65,6 @@ This document provides documentation for the passkey-based authentication server
 - **Path:** `/v1/passkeys/options`
 - **Authorization:** Required (cookie, x-csrf-token, and x-nonce-proof)
 - **Description:** Returns registration options for adding a new passkey to the currently authenticated user.
-- **Read consistency:** `excludeCredentials` is consistent. The `user` fields are eventually consistent.
 - **Responses:**
   - `200 OK`: A SimpleWebAuthn/server [`PublicKeyCredentialCreationOptionsJSON`](#publickeycredentialcreationoptionsjson) JSON object.
   - `400 Bad Request`: The user already has the maximum allowed passkeys (currently 5).
@@ -83,12 +78,11 @@ This document provides documentation for the passkey-based authentication server
 - **Authorization:** Required (cookie, x-csrf-token, and x-challenge-proof, a [user credential proof](#proofs) in challenge form over the challenge from `/v1/passkeys/options`)
 - **Description:** Verifies a registration response from a client and adds a new passkey to the currently authenticated user.
 - **Request Body:** An [`AddVerify`](#addverify) object created by the client from the previous GET to `/v1/passkeys/options`: the SimpleWebAuthn/client `RegistrationResponseJSON` response, `challenge`, and the client-encrypted credential field `passkeyUserCredEnc`.
-- **Read consistency:** `authenticators` is consistent and includes the new passkey. The other `UserInfo` fields are eventually consistent.
 - **Responses:**
   - `200 OK`: A [`LoginUserInfo`](#loginuserinfo) JSON object.
   - `400 Bad Request`: The request body or challenge is invalid, or the user already has the maximum allowed passkeys (currently 5).
-  - `401 Unauthorized`: The registration response failed verification, or the challenge expired.
-  - `409 Conflict`: Another request locked the account record. Retry from `GET /v1/passkeys/options`.
+  - `401 Unauthorized`: The registration response failed verification, the challenge expired, or the session ended.
+  - `409 Conflict`: Another request locked or changed the account record. Retry from `GET /v1/passkeys/options`.
 
 ### PATCH /v1/passkeys/{credid}
 
@@ -98,7 +92,6 @@ This document provides documentation for the passkey-based authentication server
 - **Authorization:** Required (cookie, x-csrf-token, and x-nonce-proof)
 - **Description:** Updates the description of the passkey specified by `credid` for the currently authenticated user.
 - **Request Body:** A JSON object with a `description` key. Example: `{"description": "My Yubikey"}`. Passkey description must be greater than 5 and less than 43 characters and may not contain HTML tags.
-- **Read consistency:** `authenticators` is consistent and includes the new description. The other `UserInfo` fields are eventually consistent.
 - **Responses:**
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request was malformed or the description is invalid.
@@ -111,12 +104,11 @@ This document provides documentation for the passkey-based authentication server
 - **Path:** `/v1/passkeys/{credid}`
 - **Authorization:** Required (cookie, x-csrf-token, and x-nonce-proof)
 - **Description:** Deletes the passkey specified by `credid` for the currently authenticated user. When a user's last passkey is deleted, the entire user account is permanently deleted and cannot be recovered.
-- **Read consistency:** `authenticators` is consistent and omits the deleted passkey. The other `UserInfo` fields are eventually consistent.
 - **Responses:**
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object. If this was the last passkey, the entire user account will be deleted and the response will indicate the user is not verified.
   - `400 Bad Request`: The credential ID is not valid.
   - `401 Unauthorized`: The request is not authorized.
-  - `409 Conflict`: Another request locked the account record. Retry the request.
+  - `409 Conflict`: Another request locked or changed the account record. Retry the request.
 
 ## User Endpoints
 
@@ -126,7 +118,6 @@ This document provides documentation for the passkey-based authentication server
 - **Path:** `/v1/user`
 - **Authorization:** Required (cookie, x-csrf-token, and x-nonce-proof)
 - **Description:** Retrieves information about the currently authenticated user.
-- **Read consistency:** Eventually consistent.
 - **Responses:**
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request was malformed.
@@ -140,7 +131,6 @@ This document provides documentation for the passkey-based authentication server
 - **Authorization:** Required (cookie, x-csrf-token, and x-nonce-proof)
 - **Description:** Updates the username of the currently authenticated user.
 - **Request Body:** A JSON object with a `userName` key. Example: `{"userName": "Some Name"}`. User name must be greater than 5 and less than 32 characters and may not contain HTML tags.
-- **Read consistency:** `userName` reflects this change. The other `UserInfo` fields, including `authenticators`, are eventually consistent.
 - **Responses:**
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request was malformed or the request body is invalid.
@@ -162,7 +152,6 @@ session. The first two calls end an existing session. Interleaved recover3 flows
 - **Authorization:** Not required
 - **Description:** Starts account recovery by verifying a signature created by the client, using a key derived from the account's recovery secret, over `userId` and a timestamp and nonce the client chooses. Returns the user credential previously encrypted under that secret, or the user credential itself for no-PRF accounts, along with the challenge for `/v1/recover/confirm`.
 - **Request Body:** A [`Recover3`](#recover3) object.
-- **Read consistency:** Consistent.
 - **Responses:**
   - `200 OK`: A [`RecoverStart`](#recoverstart) JSON object.
   - `400 Bad Request`: The body is not valid JSON.
@@ -176,7 +165,6 @@ session. The first two calls end an existing session. Interleaved recover3 flows
 - **Authorization:** Not required
 - **Description:** Confirms that a client has the expected user credential. On success the server deletes all existing passkeys for the account and returns registration options to create a new passkey.
 - **Request Body:** A [`RecoverConfirm`](#recoverconfirm) object.
-- **Read consistency:** Consistent.
 - **Responses:**
   - `200 OK`: A SimpleWebAuthn/server [`PublicKeyCredentialCreationOptionsJSON`](#publickeycredentialcreationoptionsjson) JSON object.
   - `400 Bad Request`: The body is not valid JSON.
@@ -190,7 +178,6 @@ session. The first two calls end an existing session. Interleaved recover3 flows
 - **Authorization:** Not required
 - **Description:** Completes account recovery by verifying the registration of the new passkey created from the registration options returned by `/v1/recover/confirm`, and establishes a new session.
 - **Request Body:** A [`RecoverVerify`](#recoververify) object: the SimpleWebAuthn/client `RegistrationResponseJSON` response, `userId`, `challenge`, and the client-encrypted credential field `passkeyUserCredEnc`.
-- **Read consistency:** Consistent.
 - **Responses:**
   - `200 OK`: A [`LoginUserInfo`](#loginuserinfo) JSON object including `csrf` and session cookie.
   - `400 Bad Request`: The body is not valid JSON.
@@ -204,7 +191,6 @@ session. The first two calls end an existing session. Interleaved recover3 flows
 - **Authorization:** Required (cookie, x-csrf-token, and x-nonce-proof)
 - **Description:** Replaces the account's recovery key with a new public key derived by the client app from new recovery words. The caller must also include a signature, created with the new keypair, over the authenticated `userId` and a timestamp and nonce it chooses. For PRF accounts, the user credential re-encrypted under the new recovery secret must also be supplied.
 - **Request Body:** A [`Recover3Key`](#recover3key) object.
-- **Read consistency:** `recoveryKeyId` reflects this change. The other `UserInfo` fields, including `authenticators`, are eventually consistent.
 - **Responses:**
   - `200 OK`: A [`UserInfo`](#userinfo) JSON object.
   - `400 Bad Request`: The request body or recovery signature is invalid.
@@ -219,7 +205,6 @@ session. The first two calls end an existing session. Interleaved recover3 flows
 - **Authorization:** Not required
 - **Description:** DEPRECATED. Upgrade account and use `/v1/recover3` instead. Initiates the account recovery process for the user Id and user credential sent in the request body. This will delete all existing passkeys for the user and return registration options to create a new passkey. Accounts that have moved to recovery words are refused.
 - **Request Body:** A JSON object with `userId` and `userCred` keys.
-- **Read consistency:** `excludeCredentials` is consistent. The `user` fields are eventually consistent.
 - **Responses:**
   - `200 OK`: A SimpleWebAuthn/server [`PublicKeyCredentialCreationOptionsJSON`](#publickeycredentialcreationoptionsjson) JSON object.
   - `400 Bad Request`: The body is not valid JSON.
@@ -233,7 +218,6 @@ session. The first two calls end an existing session. Interleaved recover3 flows
 - **Path:** `/v1/session`
 - **Authorization:** Required (cookie and x-nonce-proof)
 - **Description:** If a session exists and is valid, returns information for the currently authenticated user which includes a `csrf` token that must be sent in a `x-csrf-token` header for all other authorized requests.
-- **Read consistency:** Eventually consistent.
 - **Responses:**
   - `200 OK`: A [`LoginUserInfo`](#loginuserinfo) JSON object including `csrf` but not `userCred` or `passkeyUserCredEnc`.
   - `400 Bad Request`: The request was malformed.
@@ -245,7 +229,6 @@ session. The first two calls end an existing session. Interleaved recover3 flows
 - **Path:** `/v1/session`
 - **Authorization:** Required (cookie, x-csrf-token, and x-nonce-proof)
 - **Description:** Ends the current session and invalidates the session cookie and csrf token. Sessions will expire automatically, this endpoint is only needed to force early termination.
-- **Read consistency:** Not applicable.
 - **Responses:**
   - `200 OK`: A JSON object with a `message` key and a value of "done", along with an expired session cookie.
   - `400 Bad Request`: The request was malformed.
@@ -389,15 +372,9 @@ The SimpleWebAuthn/server `PublicKeyCredentialRequestOptionsJSON` object contain
 Every response carries `Cache-Control: no-store` and `Pragma: no-cache`, so a client, proxy, or
 browser back/forward navigation always reaches the server rather than a stored copy.
 
-## Read Consistency
-
-Each endpoint notes whether the data it returns comes from consistent or eventually consistent
-database reads. A consistent read reflects every write that completed before it. An eventually
-consistent read may miss a recent write, usually one from within the last second.
-
 ## Authorization
 
-Endpoints that require authorization expect a `__Host-JWT` cookie, a `x-csrf-token` header, and a proof header to be sent with the request. The cookie and `csrf` token are issued by the `POST /v1/auth/verify` and `POST /v1/reg/verify` endpoints upon successful authentication. Once a session cookie is obtained, the `csrf` token is also returned by the `GET /v1/session` endpoint. The cookie contains a JSON Web Token (JWT) for authorization. The JWT is valid for a limited time or until `DELETE /v1/session` is called which returns a `__Host-JWT` cookie without a JWT, ending a session and invalidating the `csrf` token immediately. An existing session also ends with a new sign in or recovery.
+Endpoints that require authorization expect a `__Host-JWT` cookie, a `x-csrf-token` header, and a proof header to be sent with the request. The cookie and `csrf` token are issued by the `POST /v1/auth/verify` and `POST /v1/reg/verify` endpoints upon successful authentication. Once a session cookie is obtained, the `csrf` token is also returned by the `GET /v1/session` endpoint. The cookie contains a JSON Web Token (JWT) for authorization. The JWT is valid for a limited time or until `DELETE /v1/session` is called which returns a `__Host-JWT` cookie without a JWT, ending a session and invalidating the `csrf` token. An existing session also ends with a new sign in or recovery.
 
 Most authorized endpoints require a `x-nonce-proof` header, which carries a [user credential proof](#proofs) in nonce form, except `POST /v1/passkeys/verify`, which requires a `x-challenge-proof` header, which carries a [user credential proof](#proofs) in challenge form.
 
