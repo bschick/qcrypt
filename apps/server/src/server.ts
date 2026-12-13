@@ -457,7 +457,11 @@ async function postAuthVerify(httpDetails: HttpDetails): Promise<Response> {
          .go(),
    );
 
-   await Promise.all([patchAuths, _startSession(verifiedUser, authenticator.credentialId)]);
+   const results = await Promise.allSettled([patchAuths, _startSession(verifiedUser, authenticator.credentialId)]);
+   const failed = results.find((result) => result.status === 'rejected');
+   if (failed) {
+      throw failed.reason;
+   }
 
    const responseContent = await makeLoginUserInfoResponse(
       verifiedUser,
