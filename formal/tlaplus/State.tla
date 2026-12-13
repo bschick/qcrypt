@@ -28,7 +28,8 @@
   model's verifyCookie accepts at least what the server's does.
 
   Handlers, one label per DynamoDB operation:
-    si   sign-in          M1 lookup; M3a lookup and M3b write in either order; M4 token
+    si   sign-in          M1 lookup; the Ma1 or Ma2 lookup and the Mb1 or Mb2 write in either
+    si2                   order; M4 token. si2 is a second sign-in, whose cookie goes to holder t
     lo   logout           verifyCookie; write L = none, N + 1
     ap   add passkey      verifyCookie; read the version (CREATE_VERSION, WRITE_PATH); create c1
     rw   replace words    verifyCookie; write P = w1
@@ -49,7 +50,7 @@
     lka  link recovery    consistent read, which must find no P, as on an account registered before
     lkb                   recovery words; the delete-all that confirm makes under WRITE_PATH; store
                           recover challenge bound to (no P, N as read + 1)
-    obs_* observers       one consistent verification for each of holders a, s and r; a request
+    obs_* observers       one consistent verification for each of holders a, s, t and r; a request
                           writes nothing, so one observer per token, scheduled anywhere, covers
                           every placement. Holder q, the second recover/verify's cookie, has none:
                           no variant runs logout together with a second recover/verify, and I4's
@@ -142,7 +143,10 @@ ASSUME DROP \subseteq {"logout_session", "replace_session", "delete_session", "a
                        "verify_count", "verify_lempty", "verify_session", "verify_version"}
 
 NONE == "none"
-Holders == {"a", "s", "r", "q"}
+Holders == {"a", "s", "t", "r", "q"}
+\* Each sign-in request receives its own cookie
+SignInIds == {"si", "si2"}
+SHolderOf == [id \in SignInIds |-> IF id = "si" THEN "s" ELSE "t"]
 Rec3Ids == {"r3a", "r3b"}
 LinkIds == {"lka", "lkb"}
 \* The requests that start a recovery: recover3 and link recovery
@@ -153,8 +157,8 @@ ConfirmIds == {"cfa", "cfb"}
 VerifyIds == {"rva", "rvb"}
 PkOf == [id \in VerifyIds |-> IF id = "rva" THEN "r1" ELSE "r2"]
 VHolderOf == [id \in VerifyIds |-> IF id = "rva" THEN "r" ELSE "q"]
-ObsIds == {"obs_a", "obs_s", "obs_r"}
-HolderOf == [id \in ObsIds |-> IF id = "obs_a" THEN "a" ELSE IF id = "obs_s" THEN "s" ELSE "r"]
+ObsIds == {"obs_a", "obs_s", "obs_t", "obs_r"}
+HolderOf == [id \in ObsIds |-> IF id = "obs_a" THEN "a" ELSE IF id = "obs_s" THEN "s" ELSE IF id = "obs_t" THEN "t" ELSE "r"]
 NOTOK == [L |-> NONE, N |-> 0]
 NOREC == [L |-> NONE, N |-> 0, P |-> NONE]
 NOCHAL == [purpose |-> NONE, rec3 |-> NONE, P |-> NONE, N |-> 0, len |-> 0]
@@ -170,8 +174,8 @@ variables
    auths = {"c0"},
    authsHist = << {"c0"} >>,
    chals = {},
-   tok = [a |-> [L |-> "c0", N |-> 0], s |-> NOTOK, r |-> NOTOK, q |-> NOTOK],
-   issued = [a |-> TRUE, s |-> FALSE, r |-> FALSE, q |-> FALSE],
+   tok = [a |-> [L |-> "c0", N |-> 0], s |-> NOTOK, t |-> NOTOK, r |-> NOTOK, q |-> NOTOK],
+   issued = [a |-> TRUE, s |-> FALSE, t |-> FALSE, r |-> FALSE, q |-> FALSE],
    issueH = [hld \in Holders |-> 1],
    issueA = [hld \in Holders |-> 1],
    bornDead = [hld \in Holders |-> FALSE],
@@ -259,8 +263,8 @@ macro StartSession(pk, hld, rid) {
       \cup (IF \E other \in {"r", "q"} : other # hld /\ issued[other] THEN {"both_recoveries_done"} ELSE {});
 }
 
-process (SignIn \in {"si"})
-variables cred = NONE, patched = FALSE, nAfter = 0, usersFirst = TRUE;
+process (SignIn \in SignInIds)
+variables cred = NONE, patched = FALSE, nAfter = 0, usersFirst = TRUE, siHolder = SHolderOf[self];
 {
 M1: await self \in ACTIVE;
     with (c \in auths) { cred := c; };
@@ -279,12 +283,17 @@ Mb2:   await userExists /\ (~BLOCK_SIGNIN \/ ~recovering);
        };
     };
 M4: if (patched) {
-       tok["s"] := [L |-> cred, N |-> nAfter];
-       issued["s"] := TRUE;
-       issueH["s"] := Len(hist);
-       issueA["s"] := Len(authsHist);
-       bornDead["s"] := cred \notin auths;
-       seen := seen \cup (IF cred \notin auths THEN {"born_dead_cookie"} ELSE {});
+       tok[siHolder] := [L |-> cred, N |-> nAfter];
+       issued[siHolder] := TRUE;
+       issueH[siHolder] := Len(hist);
+       issueA[siHolder] := Len(authsHist);
+       bornDead[siHolder] := cred \notin auths;
+       seen := seen
+          \cup (IF cred \notin auths THEN {"born_dead_cookie"} ELSE {})
+          \cup (IF \E other \in {"s", "t"} : other # siHolder /\ issued[other] THEN {"both_signins_done"} ELSE {})
+          \* N moved since this request's write, and only a sign-in sets L to c0 or c1, so the other sign-in's
+          \* write came after this one's
+          \cup (IF users.N # nAfter /\ users.L \in {"c0", "c1"} THEN {"signins_overlap"} ELSE {});
     };
 }
 
@@ -784,6 +793,9 @@ NoUserDelete == "user_deleted" \notin seen
 NoDeleteEndedSession == "passkey_deleted_session_ended" \notin seen
 NoDeleteKept == "passkey_deleted_kept" \notin seen
 NoSigninVerified == "verified_s" \notin seen
+NoSignin2Verified == "verified_t" \notin seen
+NoBothSigninsDone == "both_signins_done" \notin seen
+NoSigninsOverlap == "signins_overlap" \notin seen
 NoRecoveryDone == "recovery_done" \notin seen
 NoRecoveryNewWords == "recovery_done_new_words" \notin seen
 NoRecoveryAfterPartial == "recovery_done_after_partial_confirm" \notin seen
@@ -827,6 +839,9 @@ write-path-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","ob
 write-path-recovery-stale ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:holds Inv_I8_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoRecoverCreateRetry:violated
 write-path-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I6_Confirm:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoveryDone:violated NoRecoveryAfterPartial:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRetry:violated NoRecoverCreateRefused:violated NoBothRecoveriesDone:violated NoConfirmConsumeAfterWrite:violated NoRecoverConsumeAfterWrite:violated
 write-path-delete-recovery ACTIVE={"ap","dp","r3a","cfa","rva","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Inv_I7_RecoveryEvicts:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoPasskeyAdded:violated NoRecoveryDone:violated NoRecoveryTokenVerified:violated NoAddRefused:violated NoDeleteRetry:violated NoDeleteRefused:violated
+write-path-two-signins ACTIVE={"si","si2","lo","ap","dp","obs_a","obs_s","obs_t"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoBothSigninsDone:violated NoSigninsOverlap:violated NoSignin2Verified:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoDeleteRetry:violated NoDeleteRefused:violated
+write-path-two-signins-replace ACTIVE={"si","si2","lo","rw","dp","obs_a","obs_s","obs_t"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoBothSigninsDone:violated NoSigninsOverlap:violated NoSignin2Verified:violated NoLogout:violated NoUserDelete:violated NoSigninVerified:violated NoDeleteRefused:violated
+write-path-two-signins-recovery ACTIVE={"si","si2","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_t","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoverCreateRetry:holds NoBothSigninsDone:violated NoSigninsOverlap:violated NoSignin2Verified:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRefused:violated
 drop-logout-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"logout_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:violated Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-replace-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"replace_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:violated Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-add-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"add_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:violated Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
