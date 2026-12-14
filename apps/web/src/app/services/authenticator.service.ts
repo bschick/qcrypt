@@ -48,7 +48,7 @@ import * as api from '@qcrypt/api';
 import { KeystoreService } from './keystore.service';
 import { CipherService } from './cipher.service';
 import { injectPrfExtension, prfEnabled, prfReadKey, prfEncrypt, prfDecrypt } from './prf';
-import { plainFetch, nonceFetch, challengeFetch } from './apifetch';
+import { plainFetch, nonceFetch, challengeFetch, ConflictError } from './apifetch';
 import { checkHandle, createHandle, signalHandles, userIdFromHandle } from './credentialtag';
 import { checkRecovery, decodeRecovery, newRecovery } from './recoverywords';
 import {
@@ -534,6 +534,10 @@ export class AuthenticatorService {
                   state = await this._putRecoveryKey(recoverySecret, recoveryPubKey, userCredEnc);
                } catch (retryErr) {
                   console.error(retryErr);
+                  // Both attempts had a conflict error, meaning the update did not succeed
+                  if (err instanceof ConflictError && retryErr instanceof ConflictError) {
+                     throw retryErr;
+                  }
                }
             }
 
@@ -1129,7 +1133,7 @@ export class AuthenticatorService {
       }
    }
 
-   // Only for passkeys the server never received. If the passkey manager does not support
+   // Only for passkeys the server did not store. If the passkey manager does not support
    // the unknown credential signal, the user must clean them up
    private _signalUnknownCredential(credentialId: string): void {
       sendSignal({
@@ -1139,21 +1143,27 @@ export class AuthenticatorService {
       }).catch(() => undefined);
    }
 
-   async deletePasskey(credentialId: string): Promise<number> {
+   async deletePasskey(credentialId: string, expectLast: boolean): Promise<number> {
       if (!credentialId) {
          throw new Error('invalid credentialId');
       }
       if (!this.hasSession()) {
          throw new Error('no active user');
       }
-      if (this._userInfo()?.authenticators.length === 1) {
+      if (expectLast) {
          await this.reauthenticate();
       }
 
       const wasCurrentPk = this.isCurrentPk(credentialId);
 
       const serverUserInfo = await nonceFetch<api.UserInfoResponse>(
-         { method: 'DELETE', resource: 'passkeys', resourceId: credentialId, errorLogout: this._errorLogout },
+         {
+            method: 'DELETE',
+            resource: 'passkeys',
+            resourceId: credentialId,
+            params: `last=${expectLast}`,
+            errorLogout: this._errorLogout,
+         },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
       );
@@ -1603,16 +1613,24 @@ export class AuthenticatorService {
       }
 
       const body = api.makeAddVerifyRequest(regResponse, { challenge: regOptions.challenge, passkeyUserCredEnc });
-      const serverLoginUserInfo = await challengeFetch<api.LoginUserInfoResponse>(
-         {
-            method: 'POST',
-            resource: 'passkeys/verify',
-            bodyJSON: JSON.stringify(body),
-            errorLogout: this._errorLogout,
-         },
-         { userId: this.userId, userCred: await this.getUserCred(), challenge: body.challenge },
-         this._csrf(),
-      );
+      let serverLoginUserInfo: api.LoginUserInfoResponse;
+      try {
+         serverLoginUserInfo = await challengeFetch<api.LoginUserInfoResponse>(
+            {
+               method: 'POST',
+               resource: 'passkeys/verify',
+               bodyJSON: JSON.stringify(body),
+               errorLogout: this._errorLogout,
+            },
+            { userId: this.userId, userCred: await this.getUserCred(), challenge: body.challenge },
+            this._csrf(),
+         );
+      } catch (err) {
+         if (err instanceof ConflictError) {
+            this._signalUnknownCredential(regResponse.id);
+         }
+         throw err;
+      }
       if (!serverLoginUserInfo) {
          throw new Error('add passkey failed');
       }

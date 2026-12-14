@@ -82,10 +82,11 @@ checks each of them again alone, so every outcome is reported.
 - Every run is bounded: one in-flight instance of each handler, except two each of recover3 and
   confirm in the two-recoveries variants, two of recover/verify in all of those but
   `unconditional-two-recoveries`, two link recoveries in `write-path-link` and its `drop-*`
-  forms, two sign-ins in the `write-path-two-signins` variants and two replaces in
-  `write-path-two-replaces-recovery`, and a fixed set of passkeys and word sets. The guarantee is
-  for every interleaving within those bounds. Two requests on the same route racing each other are
-  explored only for those six handlers and, in `Registration.tla`, for reg/verify.
+  forms, two sign-ins in the `write-path-two-signins` variants, two replaces in
+  `write-path-two-replaces-recovery` and two deletes in the `two-deletes` variants, and a fixed set
+  of passkeys and word sets. The guarantee is for every interleaving within those bounds. Two
+  requests on the same route racing each other are explored only for those seven handlers and, in
+  `Registration.tla`, for reg/verify.
 
 **To add or change a property or variant:**
 1. Edit the model and its `VARIANTS` block.
@@ -126,10 +127,13 @@ them, and one consistent observer per token. Confirm and recover/verify consume 
 against the router's consistent Users read, made before the handler runs, as `consumeChallenge`
 does, so a write between that read and the consume goes undetected. Two recover/verify instances,
 each with its own passkey and cookie, model two recoveries finishing, and two sign-in instances,
-each with its own cookie, model two sign-ins at once, and two replace instances, each writing its
-own words, model two replaces in one session. `ACTIVE` picks the handlers
+each with its own cookie, model two sign-ins at once, two replace instances, each writing its
+own words, model two replaces in one session, and two delete instances model two deletes in one
+session. `ACTIVE` picks the handlers
 of a variant, and `LEGACY` starts the account without recovery words, which link recovery
-requires. Six switches select write disciplines:
+requires. `LAST_FLAG` has each delete carry `last` from the passkey count when it is sent, and
+under `WRITE_PATH` every attempt compares `last` with its own count and ends with no write when
+they differ. Six switches select write disciplines:
 - `WRITE_PATH`: logout, add passkey, replace words and delete passkey are on the server's one
   write path, and `COND_WRITES` and `CREATE_VERSION` do not affect them. Each Users write is
   conditioned on authCount equal to the cookie's, which also requires the item to exist. Add
@@ -194,6 +198,10 @@ does.
   session.
 - **Retry limits.** The model retries without limit; the server answers 409 after three attempts.
   A failed attempt writes nothing, so that matches a request that never takes its next step.
+- **Partly visible transactions.** Each transaction is one step. DynamoDB isolates a transaction
+  only from single-item reads, so a query can see some of its writes before the rest. The
+  passkey loops read the version and then query the passkeys, and assume an add or delete that
+  moved the version is already visible to the query.
 - **The operator routes** in `internal.ts` (`postConsistency`, `postCleanupTestUsers`, `postMunge`)
   are run by an operator, not through the public edge. They are best-effort: what one run misses,
   a later run removes. The cleanups skip items younger than 6 hours.

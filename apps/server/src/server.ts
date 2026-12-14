@@ -115,6 +115,7 @@ const AAGUID_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 // values and reject an authenticator newer than this code
 const TRANSPORT_MAX_COUNT = 8;
 const TRANSPORT_PATTERN = /^[a-z-]{1,16}$/;
+const ATTESTATION_MAX_LENGTH = 16384;
 
 enum EventNames {
    AuthOptions = 'AuthOptions',
@@ -732,6 +733,11 @@ async function _verifyRegResponse(
       }
    }
 
+   const sentAttestation = passkeyVerifyRequest.response.attestationObject;
+   if (typeof sentAttestation !== 'string' || sentAttestation.length > ATTESTATION_MAX_LENGTH) {
+      throw new ParamError('invalid attestation');
+   }
+
    const challenge = await consumeChallenge(check);
 
    let verification: VerifiedRegistrationResponse;
@@ -893,7 +899,7 @@ async function _checkAuthenticatorLimit(userId: string, max: number = api.MAX_PA
       .byUserId({
          userId,
       })
-      .go({ consistent: true, attributes: ['credentialId'] });
+      .go({ consistent: true, attributes: ['credentialId'], pages: 'all' });
 
    // TODO: consider optimizing with a count on Users
    if (auths.data.length >= max) {
@@ -974,7 +980,7 @@ async function postAuthOptions(httpDetails: HttpDetails): Promise<Response> {
             .byUserId({
                userId,
             })
-            .go();
+            .go({ pages: 'all' });
 
          if (auths && auths.data.length > 0) {
             allowedCreds = auths.data.map((cred: AuthItem) => ({
@@ -1123,7 +1129,7 @@ async function registrationOptions(
          .byUserId({
             userId: unverifiedUser.userId,
          })
-         .go({ consistent: true });
+         .go({ consistent: true, pages: 'all' });
 
       // TODO: consider optimizing with a count on Users
       if (auths.data.length >= api.MAX_PASSKEYS) {
@@ -1556,11 +1562,17 @@ async function loadInvitables(
 }
 
 async function deletePasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUserItem): Promise<Response> {
-   const { resources } = httpDetails;
+   const { resources, params } = httpDetails;
 
    const credId = resources.credid;
    if (!validB64(credId)) {
       throw new ParamError('invalid credential id');
+   }
+
+   // 'true' when the caller expects this delete to be the last passkey.
+   const expectLast: string | undefined = params.last;
+   if (expectLast !== undefined && expectLast !== 'true' && expectLast !== 'false') {
+      throw new ParamError('invalid last flag');
    }
 
    // Deleting the session's own passkey also ends the session
@@ -1575,6 +1587,12 @@ async function deletePasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUse
       const { passkeySetVersion } = await _getPasskeysState(verifiedUser.userId);
       // force consistent read to capture recent passkey changes
       auths = await loadAuthenticators(verifiedUser, true);
+
+      // A count that disagrees with the flag means the passkeys changed after the caller listed them.
+      // BACKWARD COMPAT: a request without the flag skips this check
+      if (expectLast !== undefined && (expectLast === 'true') !== (auths.length === 1)) {
+         throw new TransactionError('passkeys changed, reload and try again');
+      }
 
       let result: { canceled: boolean; data: readonly TransactionItem<Partial<UnverifiedUserItem>>[] };
       if (auths.length === 1) {
@@ -1669,7 +1687,7 @@ async function deletePasskey(httpDetails: HttpDetails, verifiedUser: VerifiedUse
 
 // recover removes all existing passkeys, then initiates the
 // process or creating a new passkey. Caller is expected to followup
-// with a call to verifyRegistration
+// with a call to postRecoverVerify
 async function postRecover(httpDetails: HttpDetails): Promise<Response> {
    const { rpID } = httpDetails;
    const recoverRequest = httpDetails.body as api.RecoverRequest;

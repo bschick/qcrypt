@@ -42,6 +42,7 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatInputModule } from '@angular/material/input';
 import { ErrorStateMatcher } from '@angular/material/core';
 import { AuthenticatorService, AuthEvent, PrfUnsupportedError } from '../services/authenticator.service';
+import { ConflictError } from '../services/apifetch';
 import * as api from '@qcrypt/api';
 import { EditableComponent } from '../ui/editable/editable.component';
 import { NoAssistDirective } from '../ui/noassist.directive';
@@ -149,12 +150,18 @@ export class CredentialsComponent implements OnInit {
       dialogRef.afterClosed().subscribe(async (result: string) => {
          if (result === 'Yes') {
             try {
-               const remainingAuths = await this.authSvc.deletePasskey(passkey.credentialId);
+               const remainingAuths = await this.authSvc.deletePasskey(
+                  passkey.credentialId,
+                  pkState === ConfirmDialog.LAST_PK,
+               );
                if (remainingAuths === 0) {
                   this._router.navigateByUrl('/welcome');
                }
             } catch (err) {
                console.error(err);
+               if (err instanceof ConflictError) {
+                  await this.authSvc.refreshUserInfo().catch((refreshErr) => console.error(refreshErr));
+               }
                this._setError('Passkey not deleted, try again');
             }
          }
@@ -179,6 +186,9 @@ export class CredentialsComponent implements OnInit {
                if (err instanceof Error && err.name === 'InvalidStateError') {
                   this._setError('Your passkey manager only allows one credential');
                } else {
+                  if (err instanceof ConflictError) {
+                     await this.authSvc.refreshUserInfo().catch((refreshErr) => console.error(refreshErr));
+                  }
                   this._setError('Passkey not created, try again');
                }
             }
@@ -210,7 +220,13 @@ export class CredentialsComponent implements OnInit {
          this._toastMessage('User name updated');
       } catch (err) {
          console.error(err);
-         this._setError('Name change failed, must be 6 to 31 characters after unsupported characters are removed');
+         if (err instanceof ConflictError) {
+            this._setError('Name change failed, try again');
+         } else {
+            this._setError(
+               'Name change failed. Length must be 6 to 31 characters after unsupported characters are removed',
+            );
+         }
          component.focus();
       }
    }
@@ -233,9 +249,13 @@ export class CredentialsComponent implements OnInit {
          this._toastMessage('Passkey description updated');
       } catch (err) {
          console.error(err);
-         this._setError(
-            'Description change failed, must be 6 to 42 characters after unsupported characters are removed',
-         );
+         if (err instanceof ConflictError) {
+            this._setError('Description change failed, try again');
+         } else {
+            this._setError(
+               'Description change failed. Length must be 6 to 42 characters after unsupported characters are removed',
+            );
+         }
          component.focus();
       }
    }

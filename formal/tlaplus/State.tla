@@ -35,10 +35,11 @@
     rw   replace words    verifyCookie; write P = w1, or w2 for rw2, a second replace
     rw2
     dp   delete passkey   verifyCookie; delete; consistent count; last one: delete the user,
-                          else if the snapshot's L is the deleted id: write L = none, N + 1.
+    dp2                   else if the snapshot's L is the deleted id: write L = none, N + 1.
                           Under WRITE_PATH: read the version; consistent count; one transaction
                           that deletes the passkey together with the user when the count found
-                          one passkey, and otherwise together with a Users write
+                          one passkey, and otherwise together with a Users write. dp2 is a second
+                          delete request in the same session
     r3a  recover3         consistent read, proof against P; write L = none, N + 1; store confirm
     r3b                   challenge bound to (P as read, N after the write)
     cfa  confirm          the router's consistent read; consume the confirm challenge against (P, N)
@@ -103,6 +104,10 @@
   also moves N. VERIFY_TX and VERSION_SWEEP no longer affect these handlers.
   LEGACY starts the account without recovery words, as one registered before them, which link
   recovery requires.
+  LAST_FLAG has each delete passkey request carry last, set from the passkey count when the client
+  sends it. Under WRITE_PATH the server compares last with its count on every attempt and ends the
+  request with no write when they differ. Without LAST_FLAG the request has no last, as from a client
+  before it.
   STALE_LOOKUP makes verifyCookie's passkey lookup eventually consistent like its Users read: it
   may return any of the last STALE_WINDOW values of `auths`. Without it the lookup is consistent.
   FRESH_CONSISTENT keeps every verifyCookie read no older than the values current when the cookie
@@ -116,8 +121,9 @@
   version conditions of add passkey's Users write. delete_last_session, delete_last_version and
   delete_last_exists are the N, version and passkey-exists conditions of the delete transaction
   that also deletes the user, and the delete_other_* conditions are those of the one with the
-  Users write. Without WRITE_PATH the conditions are those of the separate conditional writes:
-  delete_session is the passkey delete's condition on the cookie's (L, N), add_read_session add
+  Users write. delete_flag is the comparison of last with the count. Without WRITE_PATH the
+  conditions are those of the separate conditional writes: delete_session is the passkey delete's
+  condition on the cookie's (L, N), add_read_session add
   passkey's check of that pair at its version read, and add_version the version condition of its
   create. sweep_session and sweep_version are the N and version conditions of confirm's
   session-clearing write; under WRITE_PATH they and sweep_key, its P condition, belong to the
@@ -131,15 +137,15 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS ACTIVE, STALE_WINDOW, COND_WRITES, BLOCK_SIGNIN, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP,
-          FRESH_CONSISTENT, VERIFY_TX, WRITE_PATH, LEGACY, DROP
+          FRESH_CONSISTENT, VERIFY_TX, WRITE_PATH, LEGACY, LAST_FLAG, DROP
 
 ASSUME STALE_WINDOW \in Nat
 ASSUME {COND_WRITES, BLOCK_SIGNIN, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP, FRESH_CONSISTENT, VERIFY_TX,
-        WRITE_PATH, LEGACY} \subseteq BOOLEAN
+        WRITE_PATH, LEGACY, LAST_FLAG} \subseteq BOOLEAN
 \* The conditions a mutation variant removes, empty for every other variant
 ASSUME DROP \subseteq {"logout_session", "replace_session", "delete_session", "add_read_session", "add_version",
                        "add_session", "delete_last_session", "delete_last_version", "delete_last_exists",
-                       "delete_other_session", "delete_other_version", "delete_other_exists",
+                       "delete_other_session", "delete_other_version", "delete_other_exists", "delete_flag",
                        "sweep_session", "sweep_version", "sweep_key", "recover3_key", "verify_read_session",
                        "verify_count", "verify_lempty", "verify_session", "verify_version"}
 
@@ -152,6 +158,8 @@ SHolderOf == [id \in SignInIds |-> IF id = "si" THEN "s" ELSE "t"]
 ReplaceIds == {"rw", "rw2"}
 NewWords == [id \in ReplaceIds |-> IF id = "rw" THEN "w1" ELSE "w2"]
 Rec3Ids == {"r3a", "r3b"}
+\* Two delete requests, so that each can commit between the other's reads and its transaction
+DeleteIds == {"dp", "dp2"}
 LinkIds == {"lka", "lkb"}
 \* The requests that start a recovery: recover3 and link recovery
 RecIds == Rec3Ids \cup LinkIds
@@ -391,12 +399,15 @@ RW2: await userExists /\ Checked("replace_session", SessionCondition(rwAuth));
      };
 }
 
-process (Delete \in {"dp"})
-variables dpAuth = [t |-> NOTOK, snap |-> NOREC], cid = NONE, dpAction = "keep", dpVer = 0, dpLast = FALSE;
+process (Delete \in DeleteIds)
+variables dpAuth = [t |-> NOTOK, snap |-> NOREC], cid = NONE, dpAction = "keep", dpVer = 0, dpLast = FALSE,
+          dpExpect = FALSE;
 {
 A1: await self \in ACTIVE;
     VerifyCookie(dpAuth);
     with (c \in {"c0", "c1"}) { cid := c; };
+    \* The client's last, from the passkey count when it sends the request
+    dpExpect := LAST_FLAG /\ Cardinality(auths) = 1;
     if (~WRITE_PATH) {
        goto A3;
     };
@@ -409,6 +420,11 @@ D1: if (~userExists) {
 \* loadAuthenticators' consistent query. Finding exactly one passkey selects the transaction that also
 \* deletes the user, whichever passkey that is
 D2: dpLast := Cardinality(auths) = 1;
+    \* Each attempt compares last with its own count, and a difference ends the request with no write
+    if (LAST_FLAG /\ ~Checked("delete_flag", dpExpect = (Cardinality(auths) = 1))) {
+       seen := seen \cup {"delete_flag_refused"};
+       goto Done;
+    };
 \* The transaction. The passkey delete is conditioned on the passkey existing, and the Users part, either
 \* the user delete or the Users write, on the cookie's N and on the version D1 read. A failed Users
 \* condition with the version unchanged ends the request, since N moved. A failed passkey condition alone
@@ -417,7 +433,8 @@ D3: if (userExists
         /\ Checked(IF dpLast THEN "delete_last_session" ELSE "delete_other_session", SessionUnchanged(dpAuth))
         /\ Checked(IF dpLast THEN "delete_last_version" ELSE "delete_other_version", credVersion = dpVer)) {
        if (Checked(IF dpLast THEN "delete_last_exists" ELSE "delete_other_exists", cid \in auths)) {
-          violations := violations \cup SessionWriteFlags(dpAuth, "I5_delete_passkey");
+          violations := violations \cup SessionWriteFlags(dpAuth, "I5_delete_passkey")
+                        \cup (IF LAST_FLAG /\ dpLast /\ ~dpExpect THEN {"account_delete_unexpected"} ELSE {});
           with (newAuths = auths \ {cid}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
           if (dpLast) {
              userExists := FALSE;
@@ -668,7 +685,7 @@ V2c: if (WRITE_PATH) {
         credVersion := credVersion + 1;
         violations := violations \cup RecoveryWriteFlags(ridV, "I6_recover_verify", "I8_recover_verify");
      };
-\* _setLastCredential: a Users write conditioned only on the item existing
+\* _startSession: a Users write conditioned only on the item existing
 V3: await userExists;
     StartSession(myPk, myHolder, ridV);
 }
@@ -769,6 +786,14 @@ Inv_I6_Link == "I6_link" \notin violations
 \* I7, recovery evicts: once a recovery has completed, no passkey remains that existed, or whose add request
 \* had passed verifyCookie, when its delete-all committed
 Inv_I7_RecoveryEvicts == \A rid \in completed : auths \cap sweptBefore[rid] = {}
+\* I7x, a delete-all evicts: once a delete-all has committed, no passkey remains that existed, or whose add
+\* request had passed verifyCookie, when it committed. Unlike I7 it does not wait for the recovery to complete
+Inv_I7x_DeleteAllEvicts == \A rid \in deleteAllRids : auths \cap sweptBefore[rid] = {}
+\* An account keeps a passkey: a Users item has no passkey only after a delete-all, which starts a recovery
+Inv_AccountKeepsPasskey == (userExists /\ auths = {}) => deleteAllRids # {}
+\* An account is deleted only on purpose: under LAST_FLAG, a delete passkey request deletes the account only
+\* when its last was true
+Inv_AccountDeleteExpected == "account_delete_unexpected" \notin violations
 \* I8, replaced words are dead: once a replacement commits, no recover3 accepts the replaced words, and no
 \* recovery whose recover3 accepted them writes
 Inv_I8_Recover3 == "I8_recover3" \notin violations
@@ -814,6 +839,7 @@ NoAddRetry == "add_retried" \notin seen
 NoAddRefused == "add_refused" \notin seen
 NoDeleteRetry == "delete_retried" \notin seen
 NoDeleteRefused == "delete_refused" \notin seen
+NoDeleteFlagRefused == "delete_flag_refused" \notin seen
 NoSweepRetry == "sweep_retried" \notin seen
 NoSweepRefused == "sweep_refused" \notin seen
 NoRecover3Refused == "recover3_refused" \notin seen
@@ -826,7 +852,7 @@ NoConfirmConsumeAfterWrite == "confirm_consumed_after_write" \notin seen
 NoRecoverConsumeAfterWrite == "recover_consumed_after_write" \notin seen
 
 (* VARIANTS
-DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE VERIFY_TX=FALSE WRITE_PATH=FALSE LEGACY=FALSE DROP={}
+DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE VERIFY_TX=FALSE WRITE_PATH=FALSE LEGACY=FALSE LAST_FLAG=FALSE DROP={}
 unconditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I1_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
 unconditional-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:violated Inv_I8_RecoverVerify:violated Inv_I7_RecoveryEvicts:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
 unconditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","obs_a","obs_r"} Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:violated NoRecoveryDone:violated NoRecoveryAfterPartial:violated
@@ -843,14 +869,18 @@ versioned-sweep-conditional-writes-stale ACTIVE={"si","ap","rw","r3a","cfa","rva
 conditional-delete-recovery ACTIVE={"ap","dp","r3a","cfa","rva","obs_a","obs_r"} COND_WRITES=TRUE VERSION_SWEEP=TRUE CREATE_VERSION=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE VERIFY_TX=TRUE Inv_I1_NoOrphanPasskey:violated Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:violated Inv_I5_DeletePasskey:violated Inv_I7_RecoveryEvicts:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoPasskeyAdded:violated NoRecoveryDone:violated NoRecoveryTokenVerified:violated
 write-path-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoDeleteRetry:violated NoDeleteRefused:violated
 write-path-session-stale ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:violated Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
-write-path-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoverCreateRetry:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRefused:violated
+write-path-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoverCreateRetry:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRefused:violated
 write-path-recovery-stale ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:holds Inv_I8_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoRecoverCreateRetry:violated
-write-path-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I6_Confirm:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoveryDone:violated NoRecoveryAfterPartial:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRetry:violated NoRecoverCreateRefused:violated NoBothRecoveriesDone:violated NoConfirmConsumeAfterWrite:violated NoRecoverConsumeAfterWrite:violated
-write-path-delete-recovery ACTIVE={"ap","dp","r3a","cfa","rva","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Inv_I7_RecoveryEvicts:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoPasskeyAdded:violated NoRecoveryDone:violated NoRecoveryTokenVerified:violated NoAddRefused:violated NoDeleteRetry:violated NoDeleteRefused:violated
+write-path-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I6_Confirm:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoveryDone:violated NoRecoveryAfterPartial:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRetry:violated NoRecoverCreateRefused:violated NoBothRecoveriesDone:violated NoConfirmConsumeAfterWrite:violated NoRecoverConsumeAfterWrite:violated
+write-path-delete-recovery ACTIVE={"ap","dp","r3a","cfa","rva","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoPasskeyAdded:violated NoRecoveryDone:violated NoRecoveryTokenVerified:violated NoAddRefused:violated NoDeleteRetry:violated NoDeleteRefused:violated
 write-path-two-signins ACTIVE={"si","si2","lo","ap","dp","obs_a","obs_s","obs_t"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoBothSigninsDone:violated NoSigninsOverlap:violated NoSignin2Verified:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoDeleteRetry:violated NoDeleteRefused:violated
 write-path-two-signins-replace ACTIVE={"si","si2","lo","rw","dp","obs_a","obs_s","obs_t"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoBothSigninsDone:violated NoSigninsOverlap:violated NoSignin2Verified:violated NoLogout:violated NoUserDelete:violated NoSigninVerified:violated NoDeleteRefused:violated
 write-path-two-signins-recovery ACTIVE={"si","si2","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_t","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoverCreateRetry:holds NoBothSigninsDone:violated NoSigninsOverlap:violated NoSignin2Verified:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRefused:violated
 write-path-two-replaces-recovery ACTIVE={"si","ap","rw","rw2","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoverCreateRetry:holds NoReplacesOverlap:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRefused:violated
+write-path-two-deletes ACTIVE={"si","ap","dp","dp2","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Inv_AccountKeepsPasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoDeleteRetry:violated NoDeleteRefused:violated
+write-path-two-deletes-flag ACTIVE={"si","ap","dp","dp2","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE LAST_FLAG=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Inv_AccountKeepsPasskey:holds Inv_AccountDeleteExpected:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoDeleteRetry:violated NoDeleteRefused:violated NoDeleteFlagRefused:violated
+drop-delete-flag-two-deletes ACTIVE={"si","ap","dp","dp2","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE LAST_FLAG=TRUE DROP={"delete_flag"} Inv_I1_NoOrphanPasskey:holds Inv_AccountDeleteExpected:violated
+write-path-two-deletes-recovery ACTIVE={"ap","dp","dp2","r3a","cfa","rva","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:holds Inv_AccountKeepsPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoPasskeyAdded:violated NoRecoveryDone:violated NoRecoveryTokenVerified:violated NoAddRefused:violated NoDeleteRetry:violated NoDeleteRefused:violated
 drop-logout-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"logout_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:violated Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-replace-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"replace_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:violated Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-add-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"add_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:violated Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
@@ -861,11 +891,12 @@ drop-delete-last-exists ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_
 drop-delete-other-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"delete_other_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:violated Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-delete-other-version ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"delete_other_version"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-delete-other-exists ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"delete_other_exists"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-delete-other-version-two-deletes ACTIVE={"si","ap","dp","dp2","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"delete_other_version"} Inv_I1_NoOrphanPasskey:holds Inv_AccountKeepsPasskey:violated
 drop-add-session-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"add_session"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:violated Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:violated Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-add-version-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"add_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-delete-last-session-recovery ACTIVE={"ap","dp","r3a","cfa","rva","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"delete_last_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:violated Inv_I7_RecoveryEvicts:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-delete-other-session-recovery ACTIVE={"ap","dp","r3a","cfa","rva","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"delete_other_session"} Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:violated Inv_I7_RecoveryEvicts:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
-drop-sweep-version ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-sweep-version ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-verify-count ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"verify_count"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-sweep-version-verify-count ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_version","verify_count"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-sweep-session ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_session"} Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I6_Confirm:violated Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
@@ -878,10 +909,10 @@ drop-verify-version-delete-recovery ACTIVE={"ap","dp","r3a","cfa","rva","obs_a",
 drop-verify-session-version ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"verify_session","verify_version"} Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I6_Confirm:holds Inv_I6_RecoverVerify:violated Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:violated Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-verify-session-count ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","rvb","obs_a","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"verify_session","verify_count"} Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I6_Confirm:holds Inv_I6_RecoverVerify:violated Inv_I7_RecoveryEvicts:holds Inv_I8_RecoverVerify:violated Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 write-path-link ACTIVE={"si","rw","lka","lkb","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I9_Link:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoveryDone:violated NoRecoveryTokenVerified:violated NoLinkDone:violated NoLinkRefused:violated NoSweepRetry:violated NoRecoverCreateRefused:violated NoBornDeadCookie:violated
-write-path-link-add ACTIVE={"si","ap","rw","lka","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I9_Link:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoverCreateRetry:holds NoRecoveryDone:violated NoLinkDone:violated NoPasskeyAdded:violated NoSweepRetry:violated NoRecoverCreateRefused:violated
+write-path-link-add ACTIVE={"si","ap","rw","lka","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:holds Inv_I9_Link:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoverCreateRetry:holds NoRecoveryDone:violated NoLinkDone:violated NoPasskeyAdded:violated NoSweepRetry:violated NoRecoverCreateRefused:violated
 drop-sweep-session-link ACTIVE={"si","rw","lka","lkb","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_session"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:violated Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I9_Link:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-sweep-key-link ACTIVE={"si","rw","lka","lkb","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_key"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I9_Link:violated Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
-drop-sweep-version-link ACTIVE={"si","ap","rw","lka","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I9_Link:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+drop-sweep-version-link ACTIVE={"si","ap","rw","lka","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:violated Inv_I9_Link:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-verify-version-link ACTIVE={"si","ap","rw","lka","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"verify_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I9_Link:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-sweep-version-verify-count-link ACTIVE={"si","ap","rw","lka","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_version","verify_count"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:violated Inv_I9_Link:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 END VARIANTS *)
