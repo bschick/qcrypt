@@ -2,6 +2,7 @@ import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import DOMPurify, { type Config } from 'dompurify';
 import { bufferToBase64URLString } from '@qcrypt/crypto';
 import { SvgInlineDirective } from './svg-inline.directive';
 import { FLOW_SVG_HASHES } from '../flow.config';
@@ -122,6 +123,32 @@ describe('SvgInlineDirective', () => {
       await vi.waitFor(() => expect(errorSpy).toHaveBeenCalled(), { timeout: 5000 });
       errorSpy.mockRestore();
 
+      const host: HTMLElement = fixture.nativeElement.querySelector('div');
+      expect(host.querySelector('svg')).toBeNull();
+   });
+
+   it('inserts nothing when sanitizing returns no fragment', async () => {
+      const buf1 = await registerHash('/test.svg', SAMPLE_SVG);
+      fixture.detectChanges();
+      httpController.expectOne('/test.svg').flush(buf1);
+      await waitForSvg();
+
+      // vi.spyOn types an overloaded method by its last overload, which returns a string
+      const sanitizeSpy = vi
+         .spyOn(DOMPurify as { sanitize: (dirty: string, cfg: Config) => DocumentFragment | null }, 'sanitize')
+         .mockReturnValue(null);
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const buf2 = await registerHash('/other.svg', SAMPLE_SVG);
+      fixture.componentInstance.url.set('/other.svg');
+      fixture.detectChanges();
+      httpController.expectOne('/other.svg').flush(buf2);
+
+      await vi.waitFor(() => expect(sanitizeSpy).toHaveBeenCalled(), { timeout: 5000 });
+      const errorCount = errorSpy.mock.calls.length;
+      sanitizeSpy.mockRestore();
+      errorSpy.mockRestore();
+
+      expect(errorCount).toBe(0);
       const host: HTMLElement = fixture.nativeElement.querySelector('div');
       expect(host.querySelector('svg')).toBeNull();
    });

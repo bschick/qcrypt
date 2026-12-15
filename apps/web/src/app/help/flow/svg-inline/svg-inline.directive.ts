@@ -106,21 +106,22 @@ export class SvgInlineDirective {
          FORBID_ATTR: ['style'],
          RETURN_DOM_FRAGMENT: true,
       });
-      fragment.querySelectorAll('use').forEach((use: SVGElement) => {
-         const ref = use.getAttribute('xlink:href') ?? use.getAttribute('href') ?? '';
-         if (!ref.trim().startsWith('#')) {
-            use.remove();
+      if (fragment) {
+         fragment.querySelectorAll('use').forEach((use: SVGElement) => {
+            const ref = use.getAttribute('xlink:href') ?? use.getAttribute('href') ?? '';
+            if (!ref.trim().startsWith('#')) {
+               use.remove();
+            }
+         });
+         const root = fragment.querySelector('svg');
+         if (root instanceof SVGSVGElement) {
+            this._renderer.setAttribute(root, 'width', '100%');
+            this._renderer.setAttribute(root, 'height', '100%');
+            this._renderer.setAttribute(root, 'preserveAspectRatio', 'xMidYMid meet');
+            this._renderer.setStyle(root, 'display', 'block');
+            this._renderer.appendChild(this._host.nativeElement, root);
+            this.svgLoaded.emit(root);
          }
-      });
-      const root = fragment.querySelector('svg');
-      if (!(root instanceof SVGSVGElement)) {
-         return;
       }
-      this._renderer.setAttribute(root, 'width', '100%');
-      this._renderer.setAttribute(root, 'height', '100%');
-      this._renderer.setAttribute(root, 'preserveAspectRatio', 'xMidYMid meet');
-      this._renderer.setStyle(root, 'display', 'block');
-      this._renderer.appendChild(this._host.nativeElement, root);
-      this.svgLoaded.emit(root);
    }
 }

@@ -15,4 +15,4 @@ overrides:
   '@zxcvbn-ts/core': 4.2.0
 
 patchedDependencies:
-  '@angular/build@22.3.0': patches/@angular__build@22.3.0.patch
+  '@angular/build@22.3.1': patches/@angular__build@22.3.1.patch
