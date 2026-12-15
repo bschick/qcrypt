@@ -83,9 +83,10 @@ checks each of them again alone, so every outcome is reported.
   confirm in the two-recoveries variants, two of recover/verify in all of those but
   `unconditional-two-recoveries`, two link recoveries in `write-path-link` and its `drop-*`
   forms, two sign-ins in the `write-path-two-signins` variants, two replaces in
-  `write-path-two-replaces-recovery` and two deletes in the `two-deletes` variants, and a fixed set
-  of passkeys and word sets. The guarantee is for every interleaving within those bounds. Two
-  requests on the same route racing each other are explored only for those seven handlers and, in
+  `write-path-two-replaces-recovery`, two deletes in the `two-deletes` variants and two adds in the
+  `two-adds` variants, and a fixed set of passkeys and word sets. The guarantee is for every
+  interleaving within those bounds. Two requests on the same route racing each other are explored
+  only for those eight handlers and, in
   `Registration.tla`, for reg/verify.
 
 **To add or change a property or variant:**
@@ -128,12 +129,14 @@ against the router's consistent Users read, made before the handler runs, as `co
 does, so a write between that read and the consume goes undetected. Two recover/verify instances,
 each with its own passkey and cookie, model two recoveries finishing, and two sign-in instances,
 each with its own cookie, model two sign-ins at once, two replace instances, each writing its
-own words, model two replaces in one session, and two delete instances model two deletes in one
-session. `ACTIVE` picks the handlers
+own words, model two replaces in one session, two delete instances model two deletes in one
+session, and two add instances, each creating its own passkey, model two adds against the limit.
+`ACTIVE` picks the handlers
 of a variant, and `LEGACY` starts the account without recovery words, which link recovery
 requires. `LAST_FLAG` has each delete carry `last` from the passkey count when it is sent, and
 under `WRITE_PATH` every attempt compares `last` with its own count and ends with no write when
-they differ. Six switches select write disciplines:
+they differ. `PASSKEY_LIMIT`, when set, has add passkey count the passkeys after its version read
+and end with no write at the limit. Six switches select write disciplines:
 - `WRITE_PATH`: logout, add passkey, replace words and delete passkey are on the server's one
   write path, and `COND_WRITES` and `CREATE_VERSION` do not affect them. Each Users write is
   conditioned on authCount equal to the cookie's, which also requires the item to exist. Add
@@ -262,6 +265,7 @@ headline properties:
 | I7 | When a recovery completes, no passkey remains that existed, or whose add had passed `verifyCookie`, when its delete-all committed | the server code, `versioned-sweep-create-version`, `conditional-writes-block-signin` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `drop-add-session-recovery`, `drop-sweep-version-verify-count-link` |
 | I8 | Once a replacement of the words commits, no recover3 accepts the replaced words, and no recovery whose recover3 accepted them writes | the server code; recover/verify also in `conditional-writes-block-signin` | recover3 in every variant without `WRITE_PATH`, and in the server code without its recoveryPubKey condition; confirm in `conditional-two-recoveries` and `versioned-sweep-conditional-writes`; recover/verify in the other variants that run recovery, and in the server code without its authCount condition and either its version condition or its passkey count |
 | I9 | Once recoveryPubKey is set, no link request's delete-all commits | the server code | link recovery without its recoveryPubKey condition |
+| I11 | An account never has more passkeys than the limit | the server code | add passkey without its version condition |
 | I12, I17 | authCount and the passkey version only increase; a write that changes lastCredentialId increases authCount | every variant that checks them | — |
 | I13 | Registration gives the account exactly one passkey and stores its values once | the server code, also without any one of its conditions | `Registration.tla` without the challenge's single use and the authCount condition, once the version condition or the passkey count is also removed |
 | I18 | Only a verified account has a passkey | the server code | `two-writes` and `two-writes-no-stop` of `Registration.tla` |

@@ -7,7 +7,7 @@ is the behavior its property names. Witnesses are invariants that are expected t
 their counterexamples show the behavior the proofs are about is reachable. Each variant's
 constants and expected outcomes are in the `VARIANTS` block of its model.
 
-All 77 variants pass. The whole run takes 12 to 25 minutes with two TLC workers on a four-core
+All 79 variants pass. The whole run takes 12 to 25 minutes with two TLC workers on a four-core
 machine, depending on its load, since the properties a variant lists as holding share one TLC run.
 The largest single TLC run reaches 4.4 million distinct states, in
 `write-path-two-signins-recovery`, which takes about 120 s on an idle machine and 190 s on a busier
@@ -112,6 +112,7 @@ match the session forms'.
 | `drop-replace-session` | `write-path-session` | the replace write's authCount condition | I5 for replace words |
 | `drop-add-session` | `write-path-session` | the authCount condition of add passkey's Users write | I5 for add passkey |
 | `drop-add-version` | `write-path-session` | the version condition of that write | none |
+| `drop-add-version-two-adds` | `write-path-two-adds` | as `drop-add-version` | I11 |
 | `drop-delete-last-session` | `write-path-session` | the authCount condition of a last-passkey delete's user delete | I5 for delete passkey |
 | `drop-delete-last-version` | `write-path-session` | the version condition of that user delete | I1 |
 | `drop-delete-last-exists` | `write-path-session` | the exists condition of a last-passkey delete's passkey delete | I1 |
@@ -161,6 +162,7 @@ match the session forms'.
 | I8, confirm | Once a replacement commits, no confirm of a recovery whose recover3 accepted the replaced words deletes a passkey or writes | the `write-path-*` variants that check it, and the `drop-*` variants that check it | `conditional-two-recoveries`, `versioned-sweep-conditional-writes` |
 | I8, recover/verify | Once a replacement commits, no recover/verify of a recovery whose recover3 accepted the replaced words writes | the `write-path-*` variants that check it, `conditional-writes-block-signin`, `versioned-sweep-conditional-writes` and its `-stale` form, `conditional-two-recoveries`, `conditional-delete-recovery`, and the `drop-*` variants not listed as violated | `unconditional-recovery`, `unconditional-two-recoveries`, `versioned-sweep`, `versioned-sweep-create-version`, `conditional-writes`, `conditional-two-recoveries-split-verify`, `drop-verify-session-version`, `drop-verify-session-count` |
 | I9 | No link request's delete-all commits once recoveryPubKey is set | `write-path-link` and its add form, and the `drop-*` variants not listed as violated | `drop-sweep-key-link` |
+| I11 | An account never has more passkeys than the limit | `write-path-two-adds` | `drop-add-version-two-adds` |
 | I12, I17 | authCount and the passkey version only increase; a write that changes lastCredentialId increases authCount | every variant that checks them | — |
 | S-B1, S-B2 | A confirm or recover challenge is consumed only by a request whose Users read found the record unwritten since the challenge was stored | every variant that runs recovery | — |
 | S-B3 | A recovery does not complete once a later recover3 has been accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`, `write-path-two-recoveries`, see below |
@@ -367,11 +369,11 @@ write's session condition checks only authCount, which is sound only while every
 changes lastCredentialId also moves authCount, as I17 states; the session update functions that
 every such write uses keep it.
 
-The add's version condition and the other-passkey delete's exists condition change no checked
-property, because each guards a case the model leaves out. The add's version condition keeps two
-concurrent adds within the passkey limit (I11), and the model does not count passkeys against a
-limit. The exists condition refuses a delete of a passkey the account does not have, which changes
-no checked state while another passkey remains. The other-passkey delete's version condition makes
+The add's version condition makes the second of two concurrent adds count again. With one add it
+changes nothing; with two and a limit of two (`drop-add-version-two-adds`), both count one passkey,
+both commit, and the account has three (I11). The other-passkey delete's exists condition changes
+no checked property: it refuses a delete of a passkey the account does not have, which changes no
+checked state while another passkey remains. The other-passkey delete's version condition makes
 the second of two concurrent deletes count again. With one delete it changes nothing; with two
 (`drop-delete-other-version-two-deletes`), both requests list two passkeys, both commit, and the
 account is left with none (AccountKeepsPasskey).

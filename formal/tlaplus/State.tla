@@ -31,7 +31,8 @@
     si   sign-in          M1 lookup; the Ma1 or Ma2 lookup and the Mb1 or Mb2 write in either
     si2                   order; M4 token. si2 is a second sign-in, whose cookie goes to holder t
     lo   logout           verifyCookie; write L = none, N + 1
-    ap   add passkey      verifyCookie; read the version (CREATE_VERSION, WRITE_PATH); create c1
+    ap   add passkey      verifyCookie; read the version (CREATE_VERSION, WRITE_PATH); count the
+    ap2                   passkeys when PASSKEY_LIMIT is set; create c1, or c2 for ap2, a second add
     rw   replace words    verifyCookie; write P = w1, or w2 for rw2, a second replace
     rw2
     dp   delete passkey   verifyCookie; delete; consistent count; last one: delete the user,
@@ -108,6 +109,9 @@
   sends it. Under WRITE_PATH the server compares last with its count on every attempt and ends the
   request with no write when they differ. Without LAST_FLAG the request has no last, as from a client
   before it.
+  PASSKEY_LIMIT, when above 0, is the passkey limit (MAX_PASSKEYS) under WRITE_PATH: after its version
+  read, add passkey counts the passkeys and ends with no write at the limit. At 0 the count has no
+  step, since the server's limit is above the passkeys the model creates.
   STALE_LOOKUP makes verifyCookie's passkey lookup eventually consistent like its Users read: it
   may return any of the last STALE_WINDOW values of `auths`. Without it the lookup is consistent.
   FRESH_CONSISTENT keeps every verifyCookie read no older than the values current when the cookie
@@ -137,9 +141,10 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS ACTIVE, STALE_WINDOW, COND_WRITES, BLOCK_SIGNIN, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP,
-          FRESH_CONSISTENT, VERIFY_TX, WRITE_PATH, LEGACY, LAST_FLAG, DROP
+          FRESH_CONSISTENT, VERIFY_TX, WRITE_PATH, LEGACY, LAST_FLAG, PASSKEY_LIMIT, DROP
 
 ASSUME STALE_WINDOW \in Nat
+ASSUME PASSKEY_LIMIT \in Nat
 ASSUME {COND_WRITES, BLOCK_SIGNIN, VERSION_SWEEP, CREATE_VERSION, STALE_LOOKUP, FRESH_CONSISTENT, VERIFY_TX,
         WRITE_PATH, LEGACY, LAST_FLAG} \subseteq BOOLEAN
 \* The conditions a mutation variant removes, empty for every other variant
@@ -158,6 +163,9 @@ SHolderOf == [id \in SignInIds |-> IF id = "si" THEN "s" ELSE "t"]
 ReplaceIds == {"rw", "rw2"}
 NewWords == [id \in ReplaceIds |-> IF id = "rw" THEN "w1" ELSE "w2"]
 Rec3Ids == {"r3a", "r3b"}
+\* Each add passkey request creates its own passkey
+AddIds == {"ap", "ap2"}
+NewPasskey == [id \in AddIds |-> IF id = "ap" THEN "c1" ELSE "c2"]
 \* Two delete requests, so that each can commit between the other's reads and its transaction
 DeleteIds == {"dp", "dp2"}
 LinkIds == {"lka", "lkb"}
@@ -204,7 +212,8 @@ variables
    sweptBefore = [rid \in RecIds |-> {}],
    \* Recoveries whose recover/verify started a session
    completed = {},
-   addAuthorized = FALSE,
+   \* The passkeys whose add request has passed verifyCookie
+   addAuthorized = {},
    violations = {},
    seen = {};
 
@@ -325,27 +334,35 @@ LO2: if (userExists /\ Checked("logout_session", SessionCondition(loAuth))) {
      seen := seen \cup {"logout_done"};
 }
 
-process (AddPasskey \in {"ap"})
+process (AddPasskey \in AddIds)
 variables apAuth = [t |-> NOTOK, snap |-> NOREC], apVer = 0;
 {
 PV1: await self \in ACTIVE;
      VerifyCookie(apAuth);
-     addAuthorized := TRUE;
+     addAuthorized := addAuthorized \cup {NewPasskey[self]};
      if (~WRITE_PATH) {
         goto PV2;
      };
-\* _getPasskeysState's consistent read of the version; a missing Users item ends the request. The passkey
-\* count that follows enforces only MAX_PASSKEYS, which the model never reaches, so it has no step
+\* _getPasskeysState's consistent read of the version; a missing Users item ends the request
 P1:  if (~userExists) {
         goto Done;
      } else {
         apVer := credVersion;
+        if (PASSKEY_LIMIT = 0) {
+           goto P2;
+        };
      };
-\* The transaction creates c1, and its Users write bumps the version, conditioned on the cookie's N and on
-\* the version P1 read. A failed Users condition with the version unchanged ends the request, since N moved
+\* _checkAuthenticatorLimit's consistent count; at the limit the request ends with no write
+PC:  if (Cardinality(auths) >= PASSKEY_LIMIT) {
+        seen := seen \cup {"add_limit_refused"};
+        goto Done;
+     };
+\* The transaction creates the passkey, and its Users write bumps the version, conditioned on the cookie's N
+\* and on the version P1 read. A failed Users condition with the version unchanged ends the request, since N
+\* moved
 P2:  if (userExists /\ Checked("add_session", SessionUnchanged(apAuth)) /\ Checked("add_version", credVersion = apVer)) {
         violations := violations \cup SessionWriteFlags(apAuth, "I5_add_passkey");
-        with (newAuths = auths \cup {"c1"}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
+        with (newAuths = auths \cup {NewPasskey[self]}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
         credVersion := credVersion + 1;
         seen := seen \cup {"passkey_added"};
         goto Done;
@@ -362,11 +379,11 @@ P2:  if (userExists /\ Checked("add_session", SessionUnchanged(apAuth)) /\ Check
 PV2: if (CREATE_VERSION) {
         await userExists /\ Checked("add_read_session", Matches(users, apAuth.t));
         apVer := credVersion;
-\* The transaction creates c1 and bumps the version, conditioned on the version PV2 read and on the Users
+\* The transaction creates the passkey and bumps the version, conditioned on the version PV2 read and on the Users
 \* item existing. A failed condition goes back to PV2
 PV3:    if (userExists /\ Checked("add_version", credVersion = apVer)) {
            violations := violations \cup SessionWriteFlags(apAuth, "I5_add_passkey");
-           with (newAuths = auths \cup {"c1"}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
+           with (newAuths = auths \cup {NewPasskey[self]}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
            credVersion := credVersion + 1;
            seen := seen \cup {"passkey_added"};
         } else {
@@ -376,7 +393,7 @@ PV3:    if (userExists /\ Checked("add_version", credVersion = apVer)) {
      } else {
         await SessionCurrent(apAuth);
         violations := violations \cup SessionWriteFlags(apAuth, "I5_add_passkey");
-        with (newAuths = auths \cup {"c1"}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
+        with (newAuths = auths \cup {NewPasskey[self]}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
         credVersion := credVersion + 1;
         seen := seen \cup {"passkey_added"};
      };
@@ -575,7 +592,7 @@ CW3: if (userExists /\ Checked("sweep_session", users.N = cSnap.N) /\ Checked("s
         };
         nAfterC := cSnap.N + 1;
         credVersion := credVersion + 1;
-        sweptBefore[cRid] := EverExisted \cup (IF addAuthorized THEN {"c1"} ELSE {});
+        sweptBefore[cRid] := EverExisted \cup addAuthorized;
         goto C5;
      } else if (userExists /\ credVersion = snapVer) {
         seen := seen \cup {"sweep_refused"};
@@ -604,7 +621,7 @@ C4: await userExists;
        with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
           users := newRec; hist := Append(hist, newRec); nAfterC := newRec.N;
        };
-       sweptBefore[cRid] := EverExisted \cup (IF addAuthorized THEN {"c1"} ELSE {});
+       sweptBefore[cRid] := EverExisted \cup addAuthorized;
     } else if (Checked("sweep_version", credVersion = snapVer) /\ Checked("sweep_session", users.N = snapN)) {
        violations := violations \cup RecoveryWriteFlags(cRid, "I6_confirm", "I8_confirm");
        with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
@@ -612,7 +629,7 @@ C4: await userExists;
        };
        nAfterC := snapN + 1;
        credVersion := credVersion + 1;
-       sweptBefore[cRid] := EverExisted \cup (IF addAuthorized THEN {"c1"} ELSE {});
+       sweptBefore[cRid] := EverExisted \cup addAuthorized;
     } else {
        seen := seen \cup {"sweep_retried"};
        goto C2;
@@ -726,7 +743,7 @@ K4: if (userExists /\ Checked("sweep_session", users.N = lSnap.N) /\ Checked("sw
           users := newRec; hist := Append(hist, newRec);
        };
        credVersion := credVersion + 1;
-       sweptBefore[self] := EverExisted \cup (IF addAuthorized THEN {"c1"} ELSE {});
+       sweptBefore[self] := EverExisted \cup addAuthorized;
        rec3Done := Append(rec3Done, self);
        recovering := TRUE;
        seen := seen \cup {"link_done"};
@@ -794,6 +811,8 @@ Inv_AccountKeepsPasskey == (userExists /\ auths = {}) => deleteAllRids # {}
 \* An account is deleted only on purpose: under LAST_FLAG, a delete passkey request deletes the account only
 \* when its last was true
 Inv_AccountDeleteExpected == "account_delete_unexpected" \notin violations
+\* I11, the passkey limit holds: an account never has more than PASSKEY_LIMIT passkeys, when it is set
+Inv_I11_PasskeyLimit == PASSKEY_LIMIT = 0 \/ Cardinality(auths) <= PASSKEY_LIMIT
 \* I8, replaced words are dead: once a replacement commits, no recover3 accepts the replaced words, and no
 \* recovery whose recover3 accepted them writes
 Inv_I8_Recover3 == "I8_recover3" \notin violations
@@ -837,6 +856,7 @@ NoBornDeadCookie == "born_dead_cookie" \notin seen
 NoPasskeyAdded == "passkey_added" \notin seen
 NoAddRetry == "add_retried" \notin seen
 NoAddRefused == "add_refused" \notin seen
+NoAddLimitRefused == "add_limit_refused" \notin seen
 NoDeleteRetry == "delete_retried" \notin seen
 NoDeleteRefused == "delete_refused" \notin seen
 NoDeleteFlagRefused == "delete_flag_refused" \notin seen
@@ -852,7 +872,7 @@ NoConfirmConsumeAfterWrite == "confirm_consumed_after_write" \notin seen
 NoRecoverConsumeAfterWrite == "recover_consumed_after_write" \notin seen
 
 (* VARIANTS
-DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE VERIFY_TX=FALSE WRITE_PATH=FALSE LEGACY=FALSE LAST_FLAG=FALSE DROP={}
+DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE VERIFY_TX=FALSE WRITE_PATH=FALSE LEGACY=FALSE LAST_FLAG=FALSE PASSKEY_LIMIT=0 DROP={}
 unconditional-session ACTIVE={"si","lo","ap","rw","dp","obs_a","obs_s"} Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I1_NoOrphanPasskey:violated NoLogout:violated NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoSigninVerified:violated
 unconditional-recovery ACTIVE={"si","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_r"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_Recover3:violated Inv_I8_RecoverVerify:violated Inv_I7_RecoveryEvicts:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated
 unconditional-two-recoveries ACTIVE={"rw","r3a","r3b","cfa","cfb","rva","obs_a","obs_r"} Inv_NoInterleave:violated Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I8_RecoverVerify:violated NoRecoveryDone:violated NoRecoveryAfterPartial:violated
@@ -877,6 +897,8 @@ write-path-two-signins ACTIVE={"si","si2","lo","ap","dp","obs_a","obs_s","obs_t"
 write-path-two-signins-replace ACTIVE={"si","si2","lo","rw","dp","obs_a","obs_s","obs_t"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoBothSigninsDone:violated NoSigninsOverlap:violated NoSignin2Verified:violated NoLogout:violated NoUserDelete:violated NoSigninVerified:violated NoDeleteRefused:violated
 write-path-two-signins-recovery ACTIVE={"si","si2","ap","rw","r3a","cfa","rva","obs_a","obs_s","obs_t","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoverCreateRetry:holds NoBothSigninsDone:violated NoSigninsOverlap:violated NoSignin2Verified:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRefused:violated
 write-path-two-replaces-recovery ACTIVE={"si","ap","rw","rw2","r3a","cfa","rva","obs_a","obs_s","obs_r"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoRecoverCreateRetry:holds NoReplacesOverlap:violated NoRecoveryDone:violated NoRecoveryNewWords:violated NoRecoveryTokenVerified:violated NoBornDeadCookie:violated NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoSweepRetry:violated NoSweepRefused:violated NoRecover3Refused:violated NoRecoverCreateRefused:violated
+write-path-two-adds ACTIVE={"si","ap","ap2","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE PASSKEY_LIMIT=2 Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I11_PasskeyLimit:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoPasskeyAdded:violated NoAddRetry:violated NoAddRefused:violated NoAddLimitRefused:violated
+drop-add-version-two-adds ACTIVE={"si","ap","ap2","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE PASSKEY_LIMIT=2 DROP={"add_version"} Inv_I1_NoOrphanPasskey:holds Inv_I11_PasskeyLimit:violated
 write-path-two-deletes ACTIVE={"si","ap","dp","dp2","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Inv_AccountKeepsPasskey:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoDeleteRetry:violated NoDeleteRefused:violated
 write-path-two-deletes-flag ACTIVE={"si","ap","dp","dp2","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE LAST_FLAG=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Inv_AccountKeepsPasskey:holds Inv_AccountDeleteExpected:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds NoUserDelete:violated NoDeleteEndedSession:violated NoDeleteKept:violated NoDeleteRetry:violated NoDeleteRefused:violated NoDeleteFlagRefused:violated
 drop-delete-flag-two-deletes ACTIVE={"si","ap","dp","dp2","obs_a","obs_s"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE LAST_FLAG=TRUE DROP={"delete_flag"} Inv_I1_NoOrphanPasskey:holds Inv_AccountDeleteExpected:violated
