@@ -14,7 +14,7 @@ m4_changequote({{,}})m4_dnl
    Single-use challenges, replay nonces and authCount values are uniqueness restrictions; they
    stand for the atomic DynamoDB conditional delete in utils.ts:consumeChallenge, the
    conditional put in utils.ts:storeSingleUseNonce and the atomic add in
-   server.ts:_setLastCredential. Timestamps and the skew window are not modeled.
+   server.ts:_startSessionUpdate. Timestamps and the skew window are not modeled.
 
    TLS is a private channel, with a fresh reply channel per request. Every server handler also
    runs on the public channel, where the attacker is a client like any other and chooses its own
@@ -27,6 +27,8 @@ m4_changequote({{,}})m4_dnl
      login-net            SCN_LOGIN
      login-session        SCN_LOGIN LEAK_SESSION
      login-session-noproof  SCN_LOGIN LEAK_SESSION MUT_NOPROOF STORE NOBT
+     login-cookie         SCN_LOGIN LEAK_COOKIE
+     login-cookie-uc      SCN_LOGIN LEAK_COOKIE_UC KEY_UI STORE RCV UNIQUSER NOBT
      login-cdu            SCN_LOGIN LEAK_CDU
      login-device         SCN_LOGIN LEAK_DEVICE
      login-device-nouv    SCN_LOGIN LEAK_DEVICE MUT_NOUV RCV STORE NOBT
@@ -77,7 +79,7 @@ m4_changequote({{,}})m4_dnl
      login-noprf-log-noregver  SCN_LOGIN NOPRF LEAK_LOG LOG_NOREGVER KEY_UI STORE
      login-noprf-log-noauthchal  SCN_LOGIN NOPRF LEAK_LOG LOG_NOREGVER KEY_UI STORE MUT_NOSTORE_PAUTH RCV UNIQUSER NOBT
      login-noprf-db       SCN_LOGIN NOPRF LEAK_DB
-     login-noprf-db-kms   SCN_LOGIN NOPRF LEAK_DB LEAK_KMS_NEW KEY_UI
+     login-noprf-db-kms   SCN_LOGIN NOPRF LEAK_DB LEAK_KMS_NEW KEY_UI STORE RCV UNIQUSER NOBT
      login-noprf-db-kmsold  SCN_LOGIN NOPRF LEAK_DB LEAK_KMS_OLD KEY_UI
      recovery-noprf-net   SCN_RECOVERY NOPRF
      recovery-noprf-session  SCN_RECOVERY NOPRF LEAK_SESSION
@@ -174,8 +176,9 @@ const PREG, PADD, PAUTH, PCONFIRM, PRECOVER: bitstring [data].
 const NAPI, NWORDS: bitstring [data].
 
 (* Recovery signature contexts: sc_R, sc_W, and sc_G for the proof of sk_R at registration. The
-   code also accepts a legacy context for recover and replace, which no client creates; it is
-   treated as removed. *)
+   code also accepts, for recover and replace, the one context that clients before 8.0.0 signed
+   both with (libs/api proof.ts). Current clients do not create it, and it is treated as removed;
+   MUT_ONECTX checks what one context for both operations allows. *)
 const SCR, SCW, SCG: bitstring [data].
 
 (* m_R = u_i, n_R; the timestamp is not modeled *)
@@ -418,7 +421,7 @@ m4_define({{PREC_STRIP}}, {{}})
    replace words' nonce.
 
    STORE also increments each authCount value at most once, as the code's atomic add does
-   (server.ts:_setLastCredential). recover3 and recover/confirm bind the challenge they create to
+   (server.ts:_startSessionUpdate). recover3 and recover/confirm bind the challenge they create to
    the value their own increment produced (server.ts:buildChallenge). recover/confirm and
    recover/verify increment the value their challenge is bound to, so a second use of one
    challenge fails. The code reads authCount before it consumes the challenge and increments at
@@ -551,7 +554,7 @@ m4_ifdef({{MUT_UNBOUND}}, {{
 }})
 
 (* POST reg/verify for a PRF registration, which carries cd_p and cd_r (server.ts:postRegVerify,
-   server.ts:_createAuthenticator) *)
+   server.ts:_createFirstAuthenticator) *)
 let SRegVerify(net: channel) =
    new st: bitstring; new sid: bitstring;
    new rq: bitstring;
@@ -701,6 +704,23 @@ let SApi(net: channel) =
       out(rc, OK)
    ).
 
+(* GET session, authorized (server.ts:getSession). It takes the cookie and a nonce-form proof and
+   returns the CSRF token. It does not check the token, which a new tab does not have
+   (METHODMAP: checkCsrf false). So the token keeps out only a caller that cannot make a proof.
+   Its variables are not named like any query's, so ProVerif's renaming leaves every EXPECTPV
+   line unchanged. *)
+let SSession(net: channel) =
+   new rq: bitstring;
+   in(net, (req: bitstring, rc: channel));
+   RECEIVED
+   let (=SESSION, sck: bitstring, nP: bitstring, sig: bitstring) = req in
+   let (sui: bitstring, sid: bitstring, tag: bitstring) = sck in
+   get users(=sui, spk: bitstring) in
+   if tag = ckmac(skJWT, sui, sid) then
+   if sig_verify(spk, mU(sui, GET, PATH_SESSION, nP, sha256(EMPTY)), sig, SCU) then
+   event ServerAccept(sui, GET, PATH_SESSION, EMPTY, nP, spk);
+   out(rc, (sui, csmac(skJWT, sui, sid))).
+
 (* GET passkeys/options, authorized (server.ts:getPasskeyOptions) *)
 let SPasskeyOptions(net: channel) =
    new ch: bitstring;
@@ -848,10 +868,10 @@ m4_ifdef({{MUT_NOBIND}}, {{
    out(rc, (ch, ui)).
 
 (* POST recover/verify: the new passkey, with a proof under sk_U over the user id, the challenge
-   and the body (server.ts:postRecoverVerify, server.ts:_createAuthenticator). The challenge is
-   bound to the account's pk_R, authCount and pk_U. The check for an empty lastCredentialId is left
-   out: the write that sets it also increments authCount (server.ts:_setLastCredential), so it
-   fails only where the binding check already fails. *)
+   and the body (server.ts:postRecoverVerify, server.ts:_createFirstAuthenticator). The challenge
+   is bound to the account's pk_R, authCount and pk_U. The check for an empty lastCredentialId is
+   left out: the write that sets it also increments authCount, so it fails only where the binding
+   check already fails. *)
 let SRecoverVerify(net: channel) =
    new st: bitstring; new sid: bitstring; new st2: bitstring;
    new rq: bitstring;
@@ -881,8 +901,7 @@ m4_ifdef({{MUT_NORECVERIFYPROOF}}, {{
 m4_ifdef({{MUT_NOBIND}}, {{
    (* MUTATION: the authCount binding is not compared *)
 }}, {{
-   (* The authCount binding check and the increment, as one step (server.ts:_createAuthenticator,
-      server.ts:_setLastCredential) *)
+   (* The authCount binding check and the increment, as one step (server.ts:_createFirstAuthenticator) *)
    event Incremented(cntb, st2);
 }})
    insert creds(ui, credId, credPk, cdp);
@@ -908,14 +927,14 @@ m4_ifdef({{PHASED}}, {{
 (* The honest server of phase 0, for an account that already exists: no registration *)
 let Endpoints(net: channel) =
    !SAuthOptions(net) | !SAuthVerify(net) | !SPasskeyOptions(net) | !SPasskeyVerify(net) |
-   !SReplaceWords(net) | !SRecover3(net) | !SRecoverConfirm(net) | !SRecoverVerify(net).
+   !SReplaceWords(net) | !SRecover3(net) | !SRecoverConfirm(net) | !SRecoverVerify(net) | !SSession(net).
 }}, {{
 m4_ifdef({{SCN_RECOVERY}}, {{
 (* GENERIC_API adds the generic authorized endpoint, which Alice's recovery never calls, so the
    log variants can test whether a recovery proof passes there *)
 let Endpoints(net: channel) =
    !SRegOptions(net) | REGVERIFY | !SReplaceWords(net) | !SRecover3(net) | !SRecoverConfirm(net) |
-   !SRecoverVerify(net)m4_ifdef({{GENERIC_API}}, {{ | !SApi(net)}}).
+   !SRecoverVerify(net) | !SSession(net)m4_ifdef({{GENERIC_API}}, {{ | !SApi(net)}}).
 }}, {{
 m4_ifdef({{STRIPLOGIN}}, {{
 (* Registration and sign-in only: with requests and added passkeys present, saturation of the
@@ -925,7 +944,7 @@ let Endpoints(net: channel) =
 }}, {{
 let Endpoints(net: channel) =
    !SRegOptions(net) | REGVERIFY | !SAuthOptions(net) | !SAuthVerify(net) | !SApi(net) |
-   !SPasskeyOptions(net) | !SPasskeyVerify(net).
+   !SPasskeyOptions(net) | !SPasskeyVerify(net) | !SSession(net).
 }})
 }})
 }})
@@ -973,6 +992,8 @@ let StartSession(aid: bitstring, bid: bitstring, ui: bitstring, uc: key, pkId: b
    event Adopted(bid, ui, uc, ctag, sprf);
    let cdu = mkAtRest(dsl(kKS, (SLOT, pkId)), ui, nS, key2bs(uc)) in
 m4_ifdef({{LEAK_SESSION}}, {{   out(c, (ck, cs)); }})
+m4_ifdef({{LEAK_COOKIE}}, {{   out(c, ck); }})
+m4_ifdef({{LEAK_COOKIE_UC}}, {{   out(c, (ck, uc)); }})
 m4_ifdef({{LEAK_CDU}}, {{   out(c, (cdu, pkId)); }})
    0.
 
@@ -1551,7 +1572,9 @@ let DeviceAccess(aid: bitstring) =
 m4_ifdef({{LEAK_DB}}, {{
 (* A copy of the server's account tables. Replay nonces are not in it. LEAK_CHAL adds live reads
    of the challenge table, and LEAK_CHAL_RECOVER of only its recover/verify challenges.
-   LEAK_KMS_NEW and LEAK_KMS_OLD add the use of a KMS key. *)
+   LEAK_KMS_NEW and LEAK_KMS_OLD add the use of a KMS key. The main key also decrypts the session
+   secret (server.ts:setupJwtMaterial), so LEAK_KMS_NEW gives skJWT too, taking the attacker who can
+   use that key to also hold the Lambda's EncMaterial value. *)
 let DbLeak() =
    (!get users(ui: bitstring, pkU: bitstring) in out(c, (ui, pkU)))
    | (!get unverified(ui: bitstring, pkU: bitstring) in out(c, (ui, pkU)))
@@ -1560,7 +1583,7 @@ let DbLeak() =
    | (!get ucenc(ui: bitstring, enc: bitstring, encOld: bitstring) in out(c, (ui, enc, encOld)))
 m4_ifdef({{LEAK_CHAL}}, {{   | (!get chal(pu: bitstring, ch: bitstring, cu: bitstring, bnd: bitstring) in out(c, (pu, ch, cu, bnd)))}})
 m4_ifdef({{LEAK_CHAL_RECOVER}}, {{   | (!get chal(=PRECOVER, ch: bitstring, cu: bitstring, bnd: bitstring) in out(c, (ch, cu, bnd)))}})
-m4_ifdef({{LEAK_KMS_NEW}}, {{   | out(c, kmsNew)}})
+m4_ifdef({{LEAK_KMS_NEW}}, {{   | out(c, kmsNew) | out(c, skJWT)}})
 m4_ifdef({{LEAK_KMS_OLD}}, {{   | out(c, kmsOld)}})
    .
 }})
@@ -2108,6 +2131,22 @@ RESULT event(ServerRegistered(u,ch_15,sig_pk(kdf(ID1,kpU,ucA[!1 = v_25])),pr)) =
 RESULT event(ServerRegistered(u,ch_15,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_25],v_26))))) ==> event(RegSigned(u,ch_15,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_27],v_26))))) is true.
 RESULT not attacker(ucA[!1 = v_25]) is true.
 END *)}})
+m4_ifdef({{VARIANT_login_cookie}}, {{(* EXPECTPV
+RESULT event(ServerLogin(u,id,ch_15,sig_pk(kdf(ID1,kpU,ucA[!1 = v_25])))) ==> event(UserApproves(u,id,ch_15)) is true.
+RESULT event(ServerCredAdded(u,id,pk,sig_pk(kdf(ID1,kpU,ucA[!1 = v_25])))) ==> event(AliceCredCreated(u,id,pk)) is true.
+RESULT event(ServerAccept(u,m,p,b,n_3,sig_pk(kdf(ID1,kpU,ucA[!1 = v_25])))) ==> event(ClientSigned(u,m,p,b,n_3)) is true.
+RESULT event(ServerRegistered(u,ch_15,sig_pk(kdf(ID1,kpU,ucA[!1 = v_25])),pr)) ==> event(RegSigned(u,ch_15,sig_pk(kdf(ID1,kpU,ucA[!1 = v_26])),pr)) is true.
+RESULT event(ServerRegistered(u,ch_15,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_25],v_26))))) ==> event(RegSigned(u,ch_15,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_27],v_26))))) is true.
+RESULT not attacker(ucA[!1 = v_25]) is true.
+END *)}})
+m4_ifdef({{VARIANT_login_cookie_uc}}, {{(* EXPECTPV
+RESULT event(ServerLogin(u,id,ch_15,pkU_13)) && event(AliceUi(u)) ==> event(UserApproves(u,id,ch_15)) is false.
+RESULT event(ServerCredAdded(u,id,pk,pkU_13)) && event(AliceUi(u)) ==> event(AliceCredCreated(u,id,pk)) is false.
+RESULT event(ServerAccept(u,m,p,b,n_3,pkU_13)) && event(AliceUi(u)) ==> event(ClientSigned(u,m,p,b,n_3)) is false.
+RESULT event(ServerRegistered(u,ch_15,sig_pk(kdf(ID1,kpU,ucA[!1 = v_25])),pr)) ==> event(RegSigned(u,ch_15,sig_pk(kdf(ID1,kpU,ucA[!1 = v_26])),pr)) is false.
+RESULT event(ServerRegistered(u,ch_15,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_25],v_26))))) ==> event(RegSigned(u,ch_15,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_27],v_26))))) is true.
+RESULT not attacker(ucA[!1 = v_25]) is false.
+END *)}})
 m4_ifdef({{VARIANT_login_cdu}}, {{(* EXPECTPV
 RESULT event(ServerLogin(u,id,ch_15,sig_pk(kdf(ID1,kpU,ucA[!1 = v_25])))) ==> event(UserApproves(u,id,ch_15)) is true.
 RESULT event(ServerCredAdded(u,id,pk,sig_pk(kdf(ID1,kpU,ucA[!1 = v_25])))) ==> event(AliceCredCreated(u,id,pk)) is true.
@@ -2643,9 +2682,9 @@ RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && at
 RESULT not (event(AliceUc(a,x)) && attacker(x)) is true.
 END *)}})
 m4_ifdef({{VARIANT_login_noprf_db_kms}}, {{(* EXPECTPV
-RESULT event(ServerLogin(u,id,ch_15,pkU_15)) && event(AliceUi(u)) ==> event(UserApproves(u,id,ch_15)) is true.
-RESULT event(ServerCredAdded(u,id,pk,pkU_15)) && event(AliceUi(u)) ==> event(AliceCredCreated(u,id,pk)) is true.
-RESULT event(ServerAccept(u,m,p,b,n,pkU_15)) && event(AliceUi(u)) ==> event(ClientSigned(u,m,p,b,n)) is true.
+RESULT event(ServerLogin(u,id,ch_15,pkU_15)) && event(AliceUi(u)) ==> event(UserApproves(u,id,ch_15)) is false.
+RESULT event(ServerCredAdded(u,id,pk,pkU_15)) && event(AliceUi(u)) ==> event(AliceCredCreated(u,id,pk)) is false.
+RESULT event(ServerAccept(u,m,p,b,n,pkU_15)) && event(AliceUi(u)) ==> event(ClientSigned(u,m,p,b,n)) is false.
 RESULT event(ServerRegistered(u,ch_15,sig_pk(kdf(ID1,kpU,ucA[!1 = v_25])),pr)) ==> event(RegSigned(u,ch_15,sig_pk(kdf(ID1,kpU,ucA[!1 = v_26])),pr)) is false.
 RESULT event(ServerRegistered(u,ch_15,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_25],v_26))))) ==> event(RegSigned(u,ch_15,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_27],v_26))))) is true.
 RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && attacker(x)) is false.

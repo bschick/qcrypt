@@ -80,7 +80,9 @@ test.describe('errors', () => {
       await page.locator('mat-sidenav input').first().fill('12345');
       await page.keyboard.press('Enter');
 
-      await expect(page.locator('div.error-msg')).toContainText(/Name change failed, must be 6 to 31 characters/);
+      await expect(page.locator('div.error-msg')).toContainText(
+         /Name change failed. Length must be 6 to 31 characters/,
+      );
 
       // A rejected name keeps focus, and Escape abandons it so another field can take the click
       await page.keyboard.press('Escape');
@@ -91,7 +93,7 @@ test.describe('errors', () => {
       await page.keyboard.press('Enter');
 
       await expect(page.locator('div.error-msg')).toContainText(
-         /Description change failed, must be 6 to 42 characters/,
+         /Description change failed. Length must be 6 to 42 characters/,
       );
 
       await page.keyboard.press('Escape');
@@ -102,7 +104,7 @@ test.describe('errors', () => {
       await page.keyboard.press('Enter');
 
       await expect(page.locator('div.error-msg')).toContainText(
-         /Description change failed, must be 6 to 42 characters after unsupported characters are removed/,
+         /Description change failed. Length must be 6 to 42 characters after unsupported characters are removed/,
       );
    });
 

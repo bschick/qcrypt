@@ -7,7 +7,7 @@
   },
   "inputs": {
     "libs/crypto/crux/.gitignore": "9eb814f52c86cefd87f51c7fe5a314516d9a466d6efb38f07c3c7659324472f7",
-    "libs/crypto/crux/Cargo.lock": "d71c7c8befa79576fb0bfaff718c485452b9110eb5e0e7e2a058481d4dd87614",
+    "libs/crypto/crux/Cargo.lock": "9bc1929ddbbc7f2753f43ee22a0f3e00fd09abf976b4c477218f61298319d9e9",
     "libs/crypto/crux/Cargo.toml": "e7d462db6e811faff5f6d3f27a620263fe4cbe9bf70e0b4a80a2ac04f32fa18a",
     "libs/crypto/crux/Containerfile": "820e7452894d1898344a51dd147ad37be31e6a97553a906ffe8ef9f990531ac6",
     "libs/crypto/crux/regen.mjs": "c95f82c11212c9343d7fd27595f61b855916ea9f3477c3ba4c47b314167c67c0",
@@ -17,6 +17,6 @@
   "outputs": {
     "libs/crypto/src/lib/crux/qc_crux.d.ts": "2c0e21af4e83afb54de7f79b778e2fc351c03bb070dff089c1ab3a6f73c22eb9",
     "libs/crypto/src/lib/crux/qc_crux.js": "94adc058d7e85599939b4175399807dfe78bde76eec887320d840271194e906d",
-    "libs/crypto/src/lib/crux/wasm.ts": "a3e0b897c0256be70da46069653b0b69ce265514ea51592e9ea71ef99258248d"
+    "libs/crypto/src/lib/crux/wasm.ts": "93b8edb6cf710e9b8c389f28407991d5bee477a49d1e5520b39126367e53fd92"
   }
 }

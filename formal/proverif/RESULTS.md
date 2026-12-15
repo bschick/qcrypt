@@ -29,7 +29,14 @@ All 22 variants pass. Each takes under 20 s.
 
 **About `commit-v7`.** It decodes through the V7 block 0 (`USE_V7`): one u_c, two passwords, and
 one block 0 accepted under both, with AES-GCM and XChaCha20-Poly1305. It holds for AEGIS, and V8
-closes it for every algorithm.
+closes it for every algorithm, in blocks whose header says V8. The decryptor also accepts V6 and
+V7 blocks, and whoever crafts a block with u_c chooses its version.
+
+**Older versions.** The models decrypt V8, and V7 in `downgrade-uc` and `commit-v7`. The
+integrity rows hold for V6 and later, where each block has its own key and the terminal flag is in
+the AEAD's associated data. In V5 both are covered only by a MAC keyed by u_c, so a holder of u_c
+can cut a V5 message short or reorder its blocks without p; V4 needs no secret for that. Neither
+is written any more, and both are still decrypted.
 
 **About `loops-uc-pout`.** The attacker holds u_c and the outer password, so as expected it can
 replace the outer layer of Alice's two-loop message. In that trace the inner layer, and so the
@@ -63,11 +70,11 @@ Variant names in the table drop the `login-` prefix.
 
 | ID | Property | Holds in | Attack, as expected, in |
 |---|---|---|---|
-| A-L1 | The server signs Alice in only with a passkey she approved, for that challenge | `net`, `session`, `cdu`, `device` | `device-nouv` (an unlocked device without UV); `unbound-trace`, `session-noproof` (each via the passkey A-R1 lets the attacker bind); `tls` (registration race) |
-| A-R1 | Every passkey bound to Alice's account is one she created | `net`, `session`, `cdu`, `device` | `unbound-trace` (C1); `session-noproof`; `device-nouv` (once u_c leaks); `tls` |
-| A-Z1 | Every authorized request on Alice's account is one her browser signed | `net`, `session`, `cdu`, `device`, **and** `unbound` | `session-noproof` (cookie and CSRF alone); `device-nouv` (once u_c leaks); `tls` (the attacker holds Alice's user id) |
-| A-K2 | The server stores Alice's pk_U or pk_R only from a reg/verify her browser signed, for that challenge | every variant except `device-nouv` | `device-nouv` (once u_c leaks); the mutations `tls-regsigr-nopku`, `db-chal-noregsigu` and `db-noregsigr` |
-| A-S1, A-K1 | Alice's u_c stays secret, including when cd_u or the session cookie leaks, or TLS is broken | every variant except `device-nouv` | `device-nouv` (sign-in without UV yields cd_p, and the device yields the PRF output) |
+| A-L1 | The server signs Alice in only with a passkey she approved, for that challenge | `net`, `session`, `cookie`, `cdu`, `device` | `device-nouv` (an unlocked device without UV); `unbound-trace`, `session-noproof`, `cookie-uc` (each via the passkey A-R1 lets the attacker bind); `tls` (registration race) |
+| A-R1 | Every passkey bound to Alice's account is one she created | `net`, `session`, `cookie`, `cdu`, `device` | `unbound-trace` (C1); `session-noproof`; `cookie-uc`; `device-nouv` (once u_c leaks); `tls` |
+| A-Z1 | Every authorized request on Alice's account is one her browser signed | `net`, `session`, `cookie`, `cdu`, `device`, **and** `unbound` | `session-noproof` (cookie and CSRF alone); `cookie-uc` (cookie and u_c, with the CSRF token from `GET session`); `device-nouv` (once u_c leaks); `tls` (the attacker holds Alice's user id) |
+| A-K2 | The server stores Alice's pk_U or pk_R only from a reg/verify her browser signed, for that challenge | every variant except `device-nouv` and `cookie-uc` | `device-nouv` and `cookie-uc` (once u_c leaks); the mutations `tls-regsigr-nopku`, `db-chal-noregsigu` and `db-noregsigr` |
+| A-S1, A-K1 | Alice's u_c stays secret, including when cd_u or the session cookie leaks, or TLS is broken | every variant except `device-nouv`, and `cookie-uc`, which leaks u_c | `device-nouv` (sign-in without UV yields cd_p, and the device yields the PRF output) |
 
 **What the mutations and leaks show:**
 - **`login-unbound-trace` shows C1** as a full trace. A signed-in attacker posts `passkeys/verify` with a body naming Alice's u_i and any outstanding
@@ -78,6 +85,10 @@ Variant names in the table drop the `login-` prefix.
 - **`login-session-noproof`:** the attacker sends Alice's stolen cookie and CSRF token, with an
   arbitrary signature, to `passkeys/options`, `passkeys/verify`, and the generic endpoint. It
   then signs in with the passkey it bound.
+- **`login-cookie-uc`:** the attacker holds Alice's cookie and u_c but not her CSRF token.
+  `GET session` checks the cookie and a proof, not the token, and returns the token, so the
+  attacker then acts as Alice. The token is a CSRF defense, not a third factor. With the cookie
+  alone (`login-cookie`), every property holds.
 - **`login-device-nouv`:** the attacker feeds an auth challenge to the unlocked device, posts the
   assertion it made without UV, is signed in, and decrypts the returned cd_p with the device's
   PRF output.
@@ -273,24 +284,25 @@ second, apart from the no-PRF mutations.
 Replay nonces are not in the copy. `LEAK_CHAL` adds live reads of the challenge table, whose
 entries last 300 s (`CHALLENGE_TTL_SECS`), and `LEAK_CHAL_RECOVER` of only its recover/verify
 challenges. `LEAK_KMS_NEW` and `LEAK_KMS_OLD` add the use of the
-main or the backup KMS key. PRF mode keeps nothing under KMS, so the PRF variants leave the keys
-out.
+main or the backup KMS key. The main key also decrypts the session secret, so `LEAK_KMS_NEW`
+gives it too. PRF mode keeps nothing under KMS, so the PRF variants leave the keys out.
 
 | Variant | Mode | Leaked | u_c | Sign-in, binding, requests, recovery |
 |---|---|---|---|---|
 | `login-db` | PRF | tables | secret | hold |
 | `recovery-db` | PRF | tables | secret, as are both word sets | hold |
 | `login-noprf-db` | no-PRF | tables | secret | hold |
-| `login-noprf-db-kms` | no-PRF | tables and the main KMS key | **exposed** | hold, except A-K2: with u_c the attacker registers an account of its own under her pk_U |
-| `login-noprf-db-kmsold` | no-PRF | tables and the backup KMS key | **exposed** | hold, except A-K2, as above |
+| `login-noprf-db-kms` | no-PRF | tables and the main KMS key | **exposed** | **fail**: the attacker forges her cookie and CSRF token with the session secret, signs with u_c, and binds a passkey; A-K2 fails as below |
+| `login-noprf-db-kmsold` | no-PRF | tables and the backup KMS key | **exposed** | hold, except A-K2: with u_c the attacker registers an account of its own under her pk_U |
 | `login-db-chal` | PRF | tables and live challenges | secret | hold |
 | `recovery-db-chal` | PRF | tables and live challenges | secret, as are both word sets | hold |
 | `recovery-db-chalrec` | PRF | tables and live recover/verify challenges only | secret, as are both word sets | hold |
 | `recovery-noprf-db-chalrec` | no-PRF | tables and live recover/verify challenges only | secret, as are both word sets | hold |
 
-In both exposure traces the attacker decrypts the copy of u_c under the key it holds. The
-correspondence properties still hold there, because signing in still takes one of Alice's
-passkeys.
+In both exposure traces the attacker decrypts the copy of u_c under the key it holds. With the
+backup key the correspondence properties still hold, because signing in still takes one of
+Alice's passkeys. With the main key the session secret replaces that passkey: the attacker forges
+the cookie of her current session from her Users item.
 
 Each check that keeps a challenge reader out has a mutation that removes it:
 

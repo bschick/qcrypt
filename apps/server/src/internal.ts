@@ -149,7 +149,7 @@ export async function postConsistency(
 
       let total = 0;
       let unverified = 0;
-      let leaked = 0;
+      let nopasskeys = 0;
       let expired = 0;
       let deleted = 0;
       const deleteBatch = [];
@@ -179,13 +179,9 @@ export async function postConsistency(
                   .go({ attributes: ['credentialId'], consistent: true });
 
                if (!auths || auths.data.length === 0) {
+                  // Only report verified users without passkey because they could be users partway through recovery
                   console.log(`no credentials for user: ${user.userId}, ${JSON.stringify(user.userName)}`);
-                  leaked += 1;
-                  if (params.cleanse === 'true') {
-                     deleteBatch.push({
-                        userId: user.userId,
-                     });
-                  }
+                  nopasskeys += 1;
                }
             } else {
                // This is for cleanup of records where something has gone wrong or left-over from
@@ -224,7 +220,7 @@ export async function postConsistency(
          }
       }
       console.log(
-         `${total} users scanned with ${leaked} leaked, ${expired} expired, ${unverified} unverified, and ${deleted} deleted`,
+         `${total} users scanned with ${nopasskeys} without passkeys, ${expired} expired, ${unverified} unverified, and ${deleted} deleted`,
       );
    }
    if (params.tables?.includes('invitables')) {

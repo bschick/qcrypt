@@ -3,6 +3,7 @@ import {
    cryptoReady,
    decryptStream,
    decryptionErrorMessage,
+   decryptionWarningMessage,
    encryptStream,
    getCipherStreamInfo,
    makeCipherArmor,
@@ -445,7 +446,12 @@ async function decrypt(
          }
       });
 
-      const clearStream = await decryptStream(cipherStream, keyProvider);
+      const clearStream = await decryptStream(cipherStream, keyProvider, (ver) => {
+         const warning = decryptionWarningMessage(ver);
+         if (warning) {
+            console.error(`\nWarning: ${warning}`);
+         }
+      });
 
       let clearLen: number;
       if (io.b64urlOut) {

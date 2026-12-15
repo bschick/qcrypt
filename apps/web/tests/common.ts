@@ -623,8 +623,8 @@ export const testWithAuth = test.extend<{ authFixture: AuthFixture }>({
             auths.sort(
                (left, right) => Number(left.credentialId === currentPkId) - Number(right.credentialId === currentPkId),
             );
-            for (const auth of auths) {
-               const delUrl = `${apiUrl}/passkeys/${auth.credentialId}`;
+            for (const [index, auth] of auths.entries()) {
+               const delUrl = `${apiUrl}/passkeys/${auth.credentialId}?last=${index === auths.length - 1}`;
                const delResp = await page.request.delete(delUrl, {
                   headers: {
                      'x-csrf-token': csrf,

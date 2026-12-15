@@ -51,6 +51,7 @@ to assert most of the meaninful actions in this table
 
 import { TestBed } from '@angular/core/testing';
 import { AuthenticatorService, AuthEvent, PrfUnsupportedError } from './authenticator.service';
+import { ConflictError } from './apifetch';
 import { createHandle } from './credentialtag';
 import { checkRecovery, decodeRecovery, newRecovery, RECOVERY_PHRASE1_COUNT } from './recoverywords';
 import { prfEncrypt } from './prf';
@@ -183,6 +184,17 @@ describe('AuthenticatorService', () => {
       };
       vi.stubGlobal('PublicKeyCredential', signals);
       return signals;
+   }
+
+   function withPasskeys(...credentialIds: string[]) {
+      const authenticators = credentialIds.map((credentialId) => ({
+         credentialId,
+         description: 'Test authenticator',
+         lightIcon: 'light.svg',
+         darkIcon: 'dark.svg',
+         name: 'Passkey',
+      }));
+      return { ...sessionResponse, authenticators };
    }
 
    it('should be created', () => {
@@ -608,6 +620,34 @@ describe('AuthenticatorService', () => {
          expect(paths.some((path) => path.endsWith('/recover/verify'))).toBe(false);
       });
 
+      it('halts before creating a passkey when registration offers a pinned account', async () => {
+         primeLocalStorage();
+         await login(true, userCred);
+         expect(service.halted).toBe(false);
+
+         const regOptions = (id: string) => ({
+            user: { id, name: 'second-user', displayName: 'second-user' },
+            challenge: bytesToBase64(getRandom(api.CHALLENGE_BYTES)),
+         });
+         let offered = regOptions(bytesToBase64(getRandom(cc.USERID_BYTES)));
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () => (url.pathname.endsWith('/reg/options') ? offered : sessionResponse),
+         }));
+         const ceremony = vi.spyOn(service, '_startRegistration').mockRejectedValue(new Error('no passkey ceremony'));
+
+         await expect(service.newUser('second-user', async () => 'accept')).rejects.toThrow();
+         expect(service.halted).toBe(false);
+         expect(ceremony).toHaveBeenCalledTimes(1);
+
+         offered = regOptions(userId);
+         await expect(service.newUser('second-user', async () => 'accept')).rejects.toThrow();
+         expect(service.halted).toBe(true);
+         expect(ceremony).toHaveBeenCalledTimes(1);
+         const paths = fetchMock.mock.calls.map((call) => (call[0] as URL).pathname);
+         expect(paths.some((path) => path.endsWith('/reg/verify'))).toBe(false);
+      });
+
       it('fails without halting when the account mode is absent or not a boolean', async () => {
          primeLocalStorage();
          await login(false, userCred);
@@ -626,9 +666,12 @@ describe('AuthenticatorService', () => {
       });
    });
 
-   // Provides ways to mock failed server updates. failedPuts throws for that many PUTs and
-   // keyOverride mocks a different server key response. No args means no intentional failures
-   function mockRotation(opts: { failedPuts?: number; keyOverride?: string; prf?: boolean } = {}) {
+   // Provides ways to mock failed server updates. failedPuts are lost responses, which may or may not
+   // have stored the key, and the conflictPuts after them are 409s, which stored nothing. keyOverride
+   // mocks a different server key response. No args means no intentional failures
+   function mockRotation(
+      opts: { failedPuts?: number; conflictPuts?: number; keyOverride?: string; prf?: boolean } = {},
+   ) {
       let sentPubKey = '';
       let puts = 0;
       fetchMock.mockImplementation((url: URL, init: RequestInit) => {
@@ -637,6 +680,9 @@ describe('AuthenticatorService', () => {
             puts += 1;
             if (puts <= (opts.failedPuts ?? 0)) {
                throw new Error('fetch error');
+            }
+            if (puts <= (opts.failedPuts ?? 0) + (opts.conflictPuts ?? 0)) {
+               return { ok: false, status: 409, text: async () => 'conflicted' };
             }
          }
          return {
@@ -696,6 +742,28 @@ describe('AuthenticatorService', () => {
 
       it('reports an unknown outcome the retry fails', async () => {
          mockRotation({ failedPuts: 2 });
+
+         await expect(service.changeRecoveryWords()).resolves.toEqual('unknown');
+         expect(service.hasRecoveryWords()).toBe(true);
+      });
+
+      it('rejects with ConflictError and keeps no new recovery words when every replacement attempt conflicts', async () => {
+         mockRotation({ conflictPuts: 2 });
+
+         await expect(service.changeRecoveryWords()).rejects.toBeInstanceOf(ConflictError);
+         expect(service.hasRecoveryWords()).toBe(false);
+         expect(service.hasSession()).toBe(true);
+      });
+
+      it('reports a match when a conflicting recovery words replacement is stored on retry', async () => {
+         mockRotation({ conflictPuts: 1 });
+
+         await expect(service.changeRecoveryWords()).resolves.toEqual('match');
+         expect(service.hasRecoveryWords()).toBe(true);
+      });
+
+      it('reports an unknown outcome when a lost recovery words replacement is followed by a conflict', async () => {
+         mockRotation({ failedPuts: 1, conflictPuts: 1 });
 
          await expect(service.changeRecoveryWords()).resolves.toEqual('unknown');
          expect(service.hasRecoveryWords()).toBe(true);
@@ -2177,17 +2245,6 @@ describe('AuthenticatorService', () => {
       let otherPkId: string;
       let newPkId: string;
 
-      function withPasskeys(...credentialIds: string[]) {
-         const authenticators = credentialIds.map((credentialId) => ({
-            credentialId,
-            description: 'Test authenticator',
-            lightIcon: 'light.svg',
-            darkIcon: 'dark.svg',
-            name: 'Passkey',
-         }));
-         return { ...sessionResponse, authenticators };
-      }
-
       function expectSignaledToBothHandles(signal: ReturnType<typeof vi.fn>, fields: object) {
          const rpId = window.location.hostname;
          const taggedHandle = createHandle(userId, base64ToBytes(userCred));
@@ -2253,15 +2310,16 @@ describe('AuthenticatorService', () => {
       it('deleting a passkey signals the remaining list', async () => {
          fetchMock.mockResolvedValue({ ok: true, json: async () => withPasskeys(pkId) });
 
-         await expect(service.deletePasskey(otherPkId)).resolves.toBe(1);
+         await expect(service.deletePasskey(otherPkId, false)).resolves.toBe(1);
          expectSignaledToBothHandles(signals.signalAllAcceptedCredentials, { allAcceptedCredentialIds: [pkId] });
       });
 
       it('deleting the last passkey signals an empty list', async () => {
          // The other passkey was already deleted elsewhere, so this delete ends the account
          fetchMock.mockResolvedValue({ ok: true, json: async () => ({ verified: false }) });
+         vi.spyOn(service, 'reauthenticate').mockResolvedValue(service.getUserInfo());
 
-         await expect(service.deletePasskey(otherPkId)).resolves.toBe(0);
+         await expect(service.deletePasskey(otherPkId, true)).resolves.toBe(0);
          expectSignaledToBothHandles(signals.signalAllAcceptedCredentials, { allAcceptedCredentialIds: [] });
       });
 
@@ -2324,7 +2382,8 @@ describe('AuthenticatorService', () => {
       });
 
       it('a passkey abandoned during registration is signaled as unknown', async () => {
-         fetchMock.mockResolvedValue({ ok: true, json: async () => ({ user: { id: userId }, challenge: 'reg' }) });
+         const newUserId = bytesToBase64(getRandom(cc.USERID_BYTES));
+         fetchMock.mockResolvedValue({ ok: true, json: async () => ({ user: { id: newUserId }, challenge: 'reg' }) });
          const abandoned = { regResponse: { id: bytesToBase64(getRandom(cc.PKID_MIN_BYTES)) }, prfKey: null };
          // @ts-expect-error — exercising private path
          vi.spyOn(service, '_startRegistration').mockResolvedValueOnce(abandoned);
@@ -2336,6 +2395,96 @@ describe('AuthenticatorService', () => {
             rpId: window.location.hostname,
             credentialId: abandoned.regResponse.id,
          });
+      });
+   });
+
+   describe('conflict responses', () => {
+      let signals: ReturnType<typeof stubSignals>;
+      let otherPkId: string;
+      let newPkId: string;
+      const conflict = { ok: false, status: 409, text: async () => 'conflicted' };
+
+      function addOptions() {
+         return {
+            ok: true,
+            json: async () => ({
+               user: { id: userId, name: 'test-user', displayName: 'test-user' },
+               challenge: bytesToBase64(getRandom(api.CHALLENGE_BYTES)),
+            }),
+         };
+      }
+
+      beforeEach(async () => {
+         otherPkId = bytesToBase64(getRandom(cc.PKID_MIN_BYTES));
+         newPkId = bytesToBase64(getRandom(cc.PKID_MIN_BYTES));
+
+         primeLocalStorage();
+         // @ts-expect-error — exercising private path
+         await service._loginUser(withPasskeys(pkId, otherPkId), base64ToBytes(userCred), { userId, pkId });
+         vi.spyOn(service, 'reauthenticate').mockResolvedValue(service.getUserInfo());
+
+         // A WebAuthn registration cannot run in a unit test, so a fixed response for the new passkey replaces it
+         const regResponse = {
+            id: newPkId,
+            rawId: newPkId,
+            type: 'public-key',
+            response: { clientDataJSON: '', attestationObject: '' },
+            clientExtensionResults: {},
+         };
+         // @ts-expect-error — exercising private path
+         vi.spyOn(service, '_startRegistration').mockResolvedValue({ regResponse, prfKey: null });
+
+         signals = stubSignals();
+      });
+
+      it('sends whether a passkey delete is expected to remove the last passkey', async () => {
+         fetchMock.mockResolvedValueOnce({ ok: true, json: async () => withPasskeys(pkId) });
+         await expect(service.deletePasskey(otherPkId, false)).resolves.toBe(1);
+         expect((fetchMock.mock.lastCall![0] as URL).search).toBe('?last=false');
+         expect(service.reauthenticate).not.toHaveBeenCalled();
+
+         fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ verified: false }) });
+         await expect(service.deletePasskey(pkId, true)).resolves.toBe(0);
+         expect((fetchMock.mock.lastCall![0] as URL).search).toBe('?last=true');
+         expect(service.reauthenticate).toHaveBeenCalledOnce();
+      });
+
+      it('keeps the session and the passkey list when a passkey delete conflicts', async () => {
+         fetchMock.mockResolvedValueOnce(conflict);
+
+         await expect(service.deletePasskey(otherPkId, false)).rejects.toBeInstanceOf(ConflictError);
+         expect(service.hasSession()).toBe(true);
+         expect(service.getUserInfo().authenticators.map((auth) => auth.credentialId)).toEqual([pkId, otherPkId]);
+      });
+
+      it('signals the new passkey as unknown and keeps the session when adding a passkey conflicts', async () => {
+         fetchMock.mockResolvedValueOnce(addOptions()).mockResolvedValueOnce(conflict);
+
+         await expect(service.addPasskey()).rejects.toBeInstanceOf(ConflictError);
+         expect(signals.signalUnknownCredential).toHaveBeenCalledExactlyOnceWith({
+            rpId: window.location.hostname,
+            credentialId: newPkId,
+         });
+         expect(service.hasSession()).toBe(true);
+      });
+
+      it('leaves the new passkey unsignaled when adding a passkey fails without a conflict', async () => {
+         fetchMock
+            .mockResolvedValueOnce(addOptions())
+            .mockResolvedValueOnce({ ok: false, status: 500, text: async () => 'server error' });
+
+         await expect(service.addPasskey()).rejects.not.toBeInstanceOf(ConflictError);
+         expect(signals.signalUnknownCredential).not.toHaveBeenCalled();
+      });
+
+      it('keeps the session when a user name or passkey description change conflicts', async () => {
+         fetchMock.mockResolvedValue(conflict);
+
+         await expect(service.setUserName('renamed-user')).rejects.toBeInstanceOf(ConflictError);
+         await expect(service.setPasskeyDescription(otherPkId, 'renamed passkey')).rejects.toBeInstanceOf(
+            ConflictError,
+         );
+         expect(service.hasSession()).toBe(true);
       });
    });
 });

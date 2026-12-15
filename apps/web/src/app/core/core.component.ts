@@ -34,7 +34,13 @@ import {
    viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { decryptionErrorMessage, makeCipherArmor, parseCipherArmor, PWDKeyProvider } from '@qcrypt/crypto';
+import {
+   decryptionErrorMessage,
+   decryptionWarningMessage,
+   makeCipherArmor,
+   parseCipherArmor,
+   PWDKeyProvider,
+} from '@qcrypt/crypto';
 
 import { MatDialog, MatDialogRef } from '@angular/material/dialog';
 import { MatTooltipModule } from '@angular/material/tooltip';
@@ -78,8 +84,6 @@ import { OptionsComponent } from '../ui/options/options.component';
 import { Router } from '@angular/router';
 
 const INJECTED_WARNING = 'Content was copied from the address bar. Please confirm its validity.';
-const BLOCK_ORDER_WARNING =
-   'Protocol version 4 does not detect block manipulation. Please confirm the result is correct and re-encrypt with the current version.';
 
 @Component({
    selector: 'app-core',
@@ -234,6 +238,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    }
 
    ngOnDestroy() {
+      this._clearPassword();
       if (this._signinDialogRef) {
          this._signinDialogRef.close();
          this._signinDialogRef = undefined;
@@ -883,9 +888,10 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
       const keyProvider = new PWDKeyProvider(await this._authSvc.getUserCred(), (cdInfo, encrypting) =>
          this._passwordProvider(cdInfo, encrypting),
       );
-      return await this._cipherSvc.decryptStream(cipherStream, keyProvider, (ver, multiBlock) => {
-         if (ver === cc.VERSION4 && multiBlock) {
-            this.clearWarning.set(BLOCK_ORDER_WARNING);
+      return await this._cipherSvc.decryptStream(cipherStream, keyProvider, (ver) => {
+         const warning = decryptionWarningMessage(ver);
+         if (warning) {
+            this.clearWarning.set(warning);
          }
       });
    }

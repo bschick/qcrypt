@@ -259,6 +259,8 @@ it Alice's secrets.
 **Scenarios:**
 - **`SCN_LOGIN`:** registration, sign-in, authorized requests, and adding passkeys.
 - **`SCN_RECOVERY`:** registration, replacing recovery words, and recovery.
+- Both honest servers also answer `GET session`, which checks the cookie and a proof but not the
+  CSRF token, and returns the token.
 - **`SCN_MALICIOUS`:** registration, sign-in, session restore and adding passkeys against a
   malicious server. Session restore stands for both ways the browser reads a session it already
   holds back from the server: after a page load, and when it adopts the session another tab
@@ -348,6 +350,9 @@ channel would only multiply clauses.
   it.
 - **WebAuthn registration is unsigned**, as with attestation `none`.
 - **The PRF output does not depend on user verification.**
+- **No-PRF reg/verify does not check the submitted u_c against pk_U.** The code refuses a u_c
+  that does not derive the account's pk_U (`server.ts:postRegVerify`); without the check, the
+  model's server accepts more.
 - **u_c at rest uses an abstract committing encryption.** Its three assumed properties are proved
   on the real format in `cipher.pv.m4` (C-A1 to C-A3).
 
@@ -388,11 +393,11 @@ what each trace shows. The headline properties, for PRF accounts:
 |---|---|---|---|
 | C-S1 | Message blocks stay secret | an attacker missing p or u_c | an attacker with both |
 | C-W1, C-H1, C-H2 | p cannot be guessed offline; the hint stays secret, and a shown hint is one Alice wrote | an attacker without u_c | an attacker with u_c |
-| C-I1/2 | An accepted message is exactly one honest encryption, and each block released while streaming is a prefix of one | an attacker missing p or u_c | — |
-| C-K1 | No block 0 is accepted under two different (p, u_c) | V8, with every algorithm | V7 with AES-GCM or XChaCha20-Poly1305 |
+| C-I1/2 | An accepted message is exactly one honest encryption, and each block released while streaming is a prefix of one | an attacker missing p or u_c, for V6 and later | V5 with u_c leaked (not modeled; see `RESULTS.md`) |
+| C-K1 | No block 0 is accepted under two different (p, u_c) | V8 blocks, with every algorithm | V7 with AES-GCM or XChaCha20-Poly1305 |
 | C-A1 to C-A3 | u_c at rest stays secret, and the at-rest format commits to (k, u_i) | an attacker without k; the commitment always | — |
-| A-L1, A-R1 | The server signs Alice in only with a passkey she approved, and every passkey on her account is one she created | a network attacker; a leaked session or cd_u; an unlocked device whose passkeys require user verification; a database copy; live challenge reads; a request log | a device whose passkeys do not require user verification; broken TLS (the registration race); leaked words (A-R1, through recovery) |
-| A-Z1 | Every authorized request on Alice's account is one her browser signed | the same | a device whose passkeys do not require user verification; broken TLS |
+| A-L1, A-R1 | The server signs Alice in only with a passkey she approved, and every passkey on her account is one she created | a network attacker; a leaked session or cd_u; an unlocked device whose passkeys require user verification; a database copy; live challenge reads; a request log | a device whose passkeys do not require user verification; broken TLS (the registration race); leaked words (A-R1, through recovery); a leaked cookie together with u_c |
+| A-Z1 | Every authorized request on Alice's account is one her browser signed | the same | a device whose passkeys do not require user verification; broken TLS; a leaked cookie together with u_c |
 | A-K2 | The server stores Alice's pk_U or pk_R only from a reg/verify her browser signed | all of the above, and broken TLS | a device whose passkeys do not require user verification |
 | A-S1, A-K1 | Alice's u_c stays secret | all of the above, and broken TLS | a device whose passkeys do not require user verification; leaked words |
 | A-V1 to A-V3 | recover3, confirm and new words on Alice's account come from her browser | a network attacker; a leaked session; a database copy; live challenge reads; a request log | leaked words; broken TLS |

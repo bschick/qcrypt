@@ -23,7 +23,7 @@ SOFTWARE. */
 import { bufferToHexString, bytesToBase64, cryptoReady, getRandom } from '@qcrypt/crypto';
 import * as cc from '@qcrypt/crypto/consts';
 import * as api from '@qcrypt/api';
-import { challengeFetch, nonceFetch, plainFetch } from './apifetch';
+import { challengeFetch, ConflictError, nonceFetch, plainFetch } from './apifetch';
 
 type SentRequest = { url: URL; init: RequestInit; headers: Headers };
 
@@ -241,6 +241,14 @@ describe('apifetch', () => {
 
       await expect(plainFetch({ method: 'GET', resource: 'user', errorLogout })).rejects.toThrow('server error');
       expect(errorLogout).not.toHaveBeenCalled();
+   });
+
+   it('rejects a 409 response with ConflictError and other errors without it', async () => {
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 500, text: async () => 'server error' });
+      await expect(plainFetch({ method: 'GET', resource: 'user' })).rejects.not.toBeInstanceOf(ConflictError);
+
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 409, text: async () => 'conflict' });
+      await expect(plainFetch({ method: 'GET', resource: 'user' })).rejects.toBeInstanceOf(ConflictError);
    });
 
    it('a network failure rejects with the URL', async () => {

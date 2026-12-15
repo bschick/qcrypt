@@ -60,6 +60,13 @@ type ChallengeInfo = NonceInfo & {
    challenge: string;
 };
 
+export class ConflictError extends Error {
+   constructor(message: string) {
+      super(message);
+      this.name = 'ConflictError';
+   }
+}
+
 export async function plainFetch<T>(request: ApiRequest): Promise<T> {
    return _doFetch<T>(request, await _prepareRequest(request));
 }
@@ -166,7 +173,8 @@ async function _doFetch<T>(request: ApiRequest, requestInfo: RequestInfo): Promi
          // provided. pass false to avoid fetch loop
          request.errorLogout(false);
       }
-      throw new Error(`response error: ${await response.text()}`);
+      const message = `response error: ${await response.text()}`;
+      throw response.status === 409 ? new ConflictError(message) : new Error(message);
    }
 
    return response.json() as T;

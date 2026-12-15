@@ -77,7 +77,13 @@ export type {
 } from './lib/ciphers-current';
 
 // Decryption failures
-export { WrongPasswordError, ModifiedDataError, ForgedDataError, decryptionErrorMessage } from './lib/errors';
+export {
+   WrongPasswordError,
+   ModifiedDataError,
+   ForgedDataError,
+   decryptionErrorMessage,
+   decryptionWarningMessage,
+} from './lib/errors';
 
 // Cipher factory functions
 export {
@@ -107,15 +113,9 @@ export type {
 
 export { makeCipherArmor, parseCipherArmor } from './lib/armor';
 
-export {
-   PWDKeyProvider,
-   MasterKeyKeyProvider,
-   keyedHash,
-   deriveKey,
-   deriveTag,
-   type PWDProvider,
-   type KeyProvider,
-} from './lib/keys';
+export { PWDKeyProvider, MasterKeyKeyProvider, type PWDProvider, type KeyProvider } from './lib/keys';
+
+export { deriveTag } from './lib/derive';
 
 // Lazy libsodium and libcrux loader
 // Callers must `await cryptoReady()` before invoking any other crypto export.

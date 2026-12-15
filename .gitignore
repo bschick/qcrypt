@@ -22,6 +22,7 @@ pnpm-debug.log
 
 # IDEs,  editors, AI
 **/.claude
+**/.agents
 .idea/
 .project
 .classpath

@@ -220,7 +220,7 @@ export class OptionsComponent implements OnInit, AfterViewInit {
    }
 
    async optionsLoaded() {
-      while (!this._optionsLoaded) {
+      while (!this._optionsLoaded && !this._destroyRef.destroyed) {
          await new Promise((resolve) => setTimeout(resolve, 500));
       }
    }

@@ -24,6 +24,7 @@ import { describe, it, beforeAll, afterAll, expect } from 'vitest';
 import * as api from '@qcrypt/api';
 import WebAuthnEmulator from 'nid-webauthn-emulator';
 import {
+   addPasskey,
    registerTestUser,
    registerNewCredential,
    deleteJson,
@@ -43,6 +44,7 @@ import {
 import { PROOF_SKEW_MS } from '../src/consts';
 import jwtPkg from 'jsonwebtoken';
 import { randomBytes } from 'node:crypto';
+import { isoBase64URL, isoCBOR } from '@simplewebauthn/server/helpers';
 
 // Requests an auth challenge and posts an assertion for it. Returns the assertion that was sent so
 // a caller can replay it.
@@ -58,6 +60,30 @@ async function postAuthVerify(
    const body = { ...assertion, challenge: optsRes.data.challenge };
    const res = await postJson(`/v1/auth/verify`, body, {}, cookie);
    return { res, body };
+}
+
+// This function adds unused padding to an attestation object to artificially inflate the size of a
+// registration, to support testing of the server's attestation length limit.
+function withExtensionPadding(attestationObject: string, padBytes: number): string {
+   const decoded = isoCBOR.decodeFirst<Map<string, unknown>>(isoBase64URL.toBuffer(attestationObject));
+   expect(decoded.get('fmt')).toBe('none');
+   const authData = decoded.get('authData') as Uint8Array;
+
+   // The extensions map follows the public key, which starts after the 2-byte credential id length at
+   // offset 53. A PRF passkey's authenticator data already has an extensions map, so the padding joins it.
+   const keyStart = 55 + ((authData[53] << 8) | authData[54]);
+   const extStart = keyStart + isoCBOR.encode(isoCBOR.decodeFirst(authData.slice(keyStart))).byteLength;
+   const extensions =
+      authData[32] & 0x80 ? isoCBOR.decodeFirst<Map<string, unknown>>(authData.slice(extStart)) : new Map();
+   extensions.set('pad', new Uint8Array(padBytes));
+   const encoded = isoCBOR.encode(extensions as Parameters<typeof isoCBOR.encode>[0]);
+
+   const padded = new Uint8Array(extStart + encoded.byteLength);
+   padded.set(authData.slice(0, extStart));
+   padded[32] |= 0x80;
+   padded.set(encoded, extStart);
+   decoded.set('authData', padded);
+   return isoBase64URL.fromBuffer(isoCBOR.encode(decoded as Parameters<typeof isoCBOR.encode>[0]));
 }
 
 // The full authorized-API contract, run against a PRF or a no-PRF account. Only the parts that
@@ -241,6 +267,39 @@ export function coreSuite(prf: boolean): void {
             }
          });
 
+         it('should refuse a passkey add whose attestation is oversized', async () => {
+            const optsRes = await getJson('/v1/passkeys/options', { 'x-csrf-token': csrfToken }, sessCookie);
+            expect(optsRes.status).toBe(200);
+            const { attestation, passkeyUserCredEnc } = await registerNewCredential(user, optsRes.data);
+            const fields = { challenge: optsRes.data.challenge, passkeyUserCredEnc };
+
+            const padded = {
+               ...attestation,
+               response: {
+                  ...attestation.response,
+                  attestationObject: withExtensionPadding(attestation.response.attestationObject, 16384),
+               },
+            };
+            const paddedRes = await postPasskeyVerify(
+               user,
+               api.makeAddVerifyRequest(padded as api.RegistrationFields, fields),
+               csrfToken,
+               sessCookie,
+            );
+            expect(paddedRes.status).toBe(400);
+            await expectListedPasskeys('/v1/user', [credId], csrfToken, sessCookie);
+
+            // The rejection left the challenge unused, so the same registration without padding succeeds
+            const addedRes = await postPasskeyVerify(
+               user,
+               api.makeAddVerifyRequest(attestation as api.RegistrationFields, fields),
+               csrfToken,
+               sessCookie,
+            );
+            expect(addedRes.status).toBe(200);
+            await expectPasskeyDeleted(attestation.id, csrfToken, sessCookie);
+         });
+
          async function prepareAdd(): Promise<{ credId: string; body: api.AddVerifyRequest }> {
             const optsRes = await getJson('/v1/passkeys/options', { 'x-csrf-token': csrfToken }, sessCookie);
             expect(optsRes.status).toBe(200);
@@ -329,12 +388,102 @@ export function coreSuite(prf: boolean): void {
             expect(res.status).toBe(404);
          });
 
-         it('should reject deleting an unknown passkey', async () => {
+         it('should reject deleting an unknown passkey from an account with one passkey', async () => {
             let res = await getJson(`/v1/user`, { 'x-csrf-token': csrfToken }, sessCookie);
             expect(res.status).toBe(200);
 
             res = await deleteJson(`/v1/passkeys/nfVho8Z8p3oEpOl8yvbh40`, { 'x-csrf-token': csrfToken }, sessCookie);
             expect(res.status).toBe(400);
+         });
+
+         it('should reject deleting an unknown passkey from an account with more than one passkey', async () => {
+            const other = await registerTestUser(prf);
+            let secondId = '';
+            try {
+               secondId = await addPasskey(other, other.csrf, other.cookie);
+               const res = await deleteJson(
+                  `/v1/passkeys/nfVho8Z8p3oEpOl8yvbh40`,
+                  { 'x-csrf-token': other.csrf },
+                  other.cookie,
+               );
+               expect(res.status).toBe(400);
+               await expectListedPasskeys('/v1/user', [other.credId, secondId], other.csrf, other.cookie);
+            } finally {
+               setSessionSigner(other.userId, other.userCred);
+               if (secondId) {
+                  await expectPasskeyDeleted(secondId, other.csrf, other.cookie);
+               }
+               await expectPasskeyDeleted(other.credId, other.csrf, other.cookie);
+               setSessionSigner(userId, userCred);
+            }
+         });
+
+         it('should list only the remaining passkeys after deleting one', async () => {
+            const other = await registerTestUser(prf);
+            try {
+               const secondId = await addPasskey(other, other.csrf, other.cookie);
+               const res = await deleteJson(`/v1/passkeys/${secondId}`, { 'x-csrf-token': other.csrf }, other.cookie);
+               expect(res.status).toBe(200);
+               const listed = res.data.authenticators.map((auth: api.AuthenticatorInfoResponse) => auth.credentialId);
+               expect(listed).toEqual([other.credId]);
+            } finally {
+               setSessionSigner(other.userId, other.userCred);
+               await expectPasskeyDeleted(other.credId, other.csrf, other.cookie);
+               setSessionSigner(userId, userCred);
+            }
+         });
+
+         it('should refuse a delete that expects the last passkey while another remains', async () => {
+            const other = await registerTestUser(prf);
+            const headers = { 'x-csrf-token': other.csrf };
+            let secondId = '';
+            try {
+               secondId = await addPasskey(other, other.csrf, other.cookie);
+               await expectListedPasskeys('/v1/user', [other.credId, secondId], other.csrf, other.cookie);
+
+               let res = await deleteJson(`/v1/passkeys/${secondId}?last=1`, headers, other.cookie);
+               expect(res.status).toBe(400);
+
+               res = await deleteJson(`/v1/passkeys/${secondId}?last=true`, headers, other.cookie);
+               expect(res.status).toBe(409);
+               await expectListedPasskeys('/v1/user', [other.credId, secondId], other.csrf, other.cookie);
+
+               res = await deleteJson(`/v1/passkeys/${secondId}?last=false`, headers, other.cookie);
+               expect(res.status).toBe(200);
+               secondId = '';
+               await expectListedPasskeys('/v1/user', [other.credId], other.csrf, other.cookie);
+            } finally {
+               setSessionSigner(other.userId, other.userCred);
+               if (secondId) {
+                  await expectPasskeyDeleted(secondId, other.csrf, other.cookie);
+               }
+               await expectPasskeyDeleted(other.credId, other.csrf, other.cookie);
+               setSessionSigner(userId, userCred);
+            }
+         });
+
+         it('should refuse a delete that expects another passkey to remain when it is the last', async () => {
+            const other = await registerTestUser(prf);
+            const headers = { 'x-csrf-token': other.csrf };
+            let accountDeleted = false;
+            try {
+               await expectListedPasskeys('/v1/user', [other.credId], other.csrf, other.cookie);
+
+               let res = await deleteJson(`/v1/passkeys/${other.credId}?last=false`, headers, other.cookie);
+               expect(res.status).toBe(409);
+               await expectListedPasskeys('/v1/user', [other.credId], other.csrf, other.cookie);
+
+               res = await deleteJson(`/v1/passkeys/${other.credId}?last=true`, headers, other.cookie);
+               expect(res.status).toBe(200);
+               expect(res.data.verified).toBe(false);
+               accountDeleted = true;
+            } finally {
+               if (!accountDeleted) {
+                  setSessionSigner(other.userId, other.userCred);
+                  await expectPasskeyDeleted(other.credId, other.csrf, other.cookie);
+               }
+               setSessionSigner(userId, userCred);
+            }
          });
 
          it('should reject patching an unknown passkey', async () => {

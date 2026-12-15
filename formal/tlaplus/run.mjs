@@ -5,9 +5,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-// Translates the PlusCal in every *.tla model, runs TLC once per variant and property, and
+// Translates the PlusCal in every *.tla model, runs TLC for each variant's properties, and
 // compares each outcome with the VARIANTS block at the end of the model. Exits non-zero on any
-// mismatch, timeout, or error.
+// mismatch, timeout, or error. The properties listed as holds share one TLC run per variant, and
+// each property listed as violated has its own.
 //
 //   node formal/tlaplus/run.mjs [--print] [filter ...]
 //
@@ -130,16 +131,19 @@ function translate(java, modelFile) {
    return copy;
 }
 
-function runTlc(java, module, variant, property) {
+// One TLC run that checks every listed property. TLC stops at the first violation, so the outcome is
+// holds when all of them hold and violated when any one is.
+function runTlc(java, module, variant, properties) {
    return new Promise((resolve) => {
       const started = Date.now();
-      const runId = `${variant.model}-${variant.name}-${property}`;
+      const runId = `${variant.model}-${variant.name}-${properties.length === 1 ? properties[0] : 'holds'}`;
       const cfg = path.join(outDir, `${runId}.cfg`);
       const constants = Object.entries(variant.constants).map(([name, value]) => `${name} = ${value}`);
-      fs.writeFileSync(
-         cfg,
-         `${['SPECIFICATION Spec', 'CONSTANTS', ...constants, `INVARIANT ${property}`].join('\n')}\n`,
+      // Act_* names are properties over steps ([][A]_vars). TLC checks those as a PROPERTY.
+      const checks = properties.map(
+         (property) => `${property.startsWith('Act_') ? 'PROPERTY' : 'INVARIANT'} ${property}`,
       );
+      fs.writeFileSync(cfg, `${['SPECIFICATION Spec', 'CONSTANTS', ...constants, ...checks].join('\n')}\n`);
       // TLC keeps its state queue under the metadir and deletes it on cleanup, so two runs sharing
       // one directory delete each other's files
       const metadir = path.join(outDir, 'states', runId);
@@ -175,30 +179,61 @@ function runTlc(java, module, variant, property) {
          let outcome = null;
          if (/No error has been found/.test(output)) {
             outcome = 'holds';
-         } else if (output.includes(`Invariant ${property} is violated`)) {
+         } else if (
+            properties.some(
+               (property) =>
+                  output.includes(`Invariant ${property} is violated`) ||
+                  output.includes(`Action property ${property} is violated`),
+            )
+         ) {
             outcome = 'violated';
          }
          const progress = [...output.matchAll(/([\d,]+) distinct states found/g)].at(-1);
          const states = progress ? Number(progress[1].replaceAll(',', '')) : 0;
-         resolve({ property, outcome, states, timedOut, code, signal, output, secs: (Date.now() - started) / 1000 });
+         resolve({ properties, outcome, states, timedOut, code, signal, output, secs: (Date.now() - started) / 1000 });
       });
    });
 }
 
-function problemsOf(variant, runs) {
+function problemsOf(variant, results) {
    const problems = [];
-   for (const run of runs) {
+   for (const { property, run } of results) {
       if (run.timedOut) {
-         problems.push(`${run.property}: timed out after ${timeoutSecs}s`);
+         problems.push(`${property}: timed out after ${timeoutSecs}s`);
       } else if (run.outcome === null) {
          const error =
             run.output.split('\n').find((line) => line.startsWith('Error')) ?? `exit ${run.code ?? run.signal}`;
-         problems.push(`${run.property}: ${error}`);
-      } else if (run.outcome !== variant.expected[run.property]) {
-         problems.push(`${run.property}: expected ${variant.expected[run.property]}, got ${run.outcome}`);
+         problems.push(`${property}: ${error}`);
+      } else if (run.outcome !== variant.expected[property]) {
+         problems.push(`${property}: expected ${variant.expected[property]}, got ${run.outcome}`);
       }
    }
    return problems;
+}
+
+// TLC explores the whole state space for a property that holds. The properties listed as holds in the
+// VARIANTS block are therefore checked together in one TLC run. When that run reports a violation, each
+// of them is checked again in a run of its own, as is every property listed as violated.
+async function checkVariant(java, module, variant) {
+   const properties = Object.keys(variant.expected);
+   const holding = properties.filter((property) => variant.expected[property] === 'holds');
+   const runs = [];
+   const decidedBy = new Map();
+   if (holding.length > 1) {
+      const joint = await runTlc(java, module, variant, holding);
+      runs.push(joint);
+      if (joint.outcome !== 'violated') {
+         for (const property of holding) {
+            decidedBy.set(property, joint);
+         }
+      }
+   }
+   for (const property of properties.filter((property) => !decidedBy.has(property))) {
+      const run = await runTlc(java, module, variant, [property]);
+      runs.push(run);
+      decidedBy.set(property, run);
+   }
+   return { runs, results: properties.map((property) => ({ property, run: decidedBy.get(property) })) };
 }
 
 async function main() {
@@ -221,18 +256,15 @@ async function main() {
    let failures = 0;
    for (const variant of selected) {
       const label = `${variant.model}/${variant.name}`;
-      const runs = [];
-      for (const property of Object.keys(variant.expected)) {
-         runs.push(await runTlc(java, modules.get(variant.modelFile), variant, property));
-      }
+      const { runs, results } = await checkVariant(java, modules.get(variant.modelFile), variant);
       const secs = runs.reduce((sum, run) => sum + run.secs, 0);
       const largest = Math.max(...runs.map((run) => run.states));
       if (printMode) {
          const given = Object.entries(variant.given).map(([name, value]) => `${name}=${value}`);
-         const outcomes = runs.map((run) => `${run.property}:${run.outcome ?? 'error'}`);
+         const outcomes = results.map(({ property, run }) => `${property}:${run.outcome ?? 'error'}`);
          console.log([variant.name, ...given, ...outcomes].join(' '));
       } else {
-         const problems = problemsOf(variant, runs);
+         const problems = problemsOf(variant, results);
          const status = problems.length ? 'FAIL' : 'ok  ';
          console.log(
             `${status}  ${secs.toFixed(1).padStart(6)}s  ${largest.toLocaleString().padStart(10)} states  ${label}`,
