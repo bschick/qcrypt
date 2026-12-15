@@ -20,6 +20,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
 
+import * as cc from './cipher.consts';
+
 export class WrongPasswordError extends Error {
    constructor(options?: ErrorOptions) {
       super('Invalid key commitment', options);
@@ -54,6 +56,15 @@ export function decryptionErrorMessage(err: unknown, credential: string): string
    } else if (err instanceof DOMException) {
       // Generic AEAD failure
       msg = `Decryption failed because the password or ${credential} is incorrect, or the cipher armor is not valid.`;
+   }
+   return msg;
+}
+
+export function decryptionWarningMessage(ver: number): string | undefined {
+   let msg: string | undefined;
+   if (ver === cc.VERSION4) {
+      msg =
+         'Protocol version 4 does not detect missing or reordered blocks. Please confirm the result is complete, and re-encrypt with the current version.';
    }
    return msg;
 }

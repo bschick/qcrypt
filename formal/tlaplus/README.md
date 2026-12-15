@@ -94,7 +94,7 @@ checks each of them again alone, so every outcome is reported.
 2. Run with `--print` and compare the lines with the block.
 3. Read every counterexample the change affects, in the `.out` files under `dist/tlaplus/`,
    and confirm each is the behavior its property names, not an artifact of the encoding.
-4. Keep each variant's run under a minute. A variant with more than about ten free-running
+4. Keep each variant's run under five minutes. A variant with more than about ten free-running
    processes grows past what a laptop's disk holds for TLC's state queue; split it by the
    handlers each property needs instead.
 

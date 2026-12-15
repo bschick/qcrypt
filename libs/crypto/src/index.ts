@@ -77,7 +77,13 @@ export type {
 } from './lib/ciphers-current';
 
 // Decryption failures
-export { WrongPasswordError, ModifiedDataError, ForgedDataError, decryptionErrorMessage } from './lib/errors';
+export {
+   WrongPasswordError,
+   ModifiedDataError,
+   ForgedDataError,
+   decryptionErrorMessage,
+   decryptionWarningMessage,
+} from './lib/errors';
 
 // Cipher factory functions
 export {
