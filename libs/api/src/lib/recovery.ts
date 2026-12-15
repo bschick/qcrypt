@@ -46,5 +46,4 @@ export type Recover3KeyRequest = RecoverProof & {
 export type RecoverConfirmRequest = ChallengeRiders;
 
 export type RecoverStartResponse =
-   | { prf: true; challenge: string; userCredEnc: string }
-   | { prf: false; challenge: string; userCred: string };
+   { prf: true; challenge: string; userCredEnc: string } | { prf: false; challenge: string; userCred: string };

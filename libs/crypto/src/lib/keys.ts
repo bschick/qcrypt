@@ -126,8 +126,7 @@ export function deriveKey(
 }
 
 export type PWDProvider =
-   | [string, string?]
-   | ((cdInfo: CipherDataInfo, encrypting: boolean) => Promise<[string, string?]>);
+   [string, string?] | ((cdInfo: CipherDataInfo, encrypting: boolean) => Promise<[string, string?]>);
 
 export interface KeyProvider {
    purge(): void;
