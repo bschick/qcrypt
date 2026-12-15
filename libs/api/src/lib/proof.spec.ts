@@ -250,19 +250,6 @@ describe('recovery nonce proof', () => {
       expect(recoveryPubKey).not.toBe(userCredPubKey);
    });
 
-   // BACKWARD COMPAT: clients before the per-operation contexts signed both operations with a
-   // single context. Delete this test with the fallback it covers.
-   it('BACKWARD COMPAT accepts a proof signed with the shared pre-8.0.0 context', () => {
-      const secret = recoverySecret(getRandom(RECOVERYID_BYTES), userId);
-      const pubKey = getRecoveryPubKey(secret);
-      const { secKey } = getProofKeyPair(secret, RECOVERY_KEY_CONTEXT);
-      const message = new TextEncoder().encode([userId, timestamp, nonce].join('\n'));
-      const legacySig = bytesToBase64(createProof(secKey, message, 'qcrypt/recovery/nonce/v1'));
-
-      expect(() => verifyRecoveryNonceProof(pubKey, userId, timestamp, nonce, legacySig, 'recover')).not.toThrow();
-      expect(() => verifyRecoveryNonceProof(pubKey, userId, timestamp, nonce, legacySig, 'replace')).not.toThrow();
-   });
-
    it('throw when a proof for one operation is replayed into the other', () => {
       const secret = recoverySecret(getRandom(RECOVERYID_BYTES), userId);
       const pubKey = getRecoveryPubKey(secret);
