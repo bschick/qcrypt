@@ -1,12 +1,21 @@
 # CHANGELOG.md
 
-## 8.0.8 (TBD)
+## 8.0.8 (2026-12-14)
+
+#### Changes
+
+- prevent bypass of the 5 passkey limit with oversized passkeys
+- ensure the web app and server agree on whether a deleted passkey is the last one (which deletes the account)
+- work around a [chromium bug](https://issues.chromium.org/issues/574627778) that can prematurely garbage-collect file streams
 
 #### Security
 
-- added check that client-side pinned values do not exist for new account creation [thanks to NovaCraft Studio (@z121245017-ai)]
-- release specific browser in-memory secrets sooner [thanks to NovaCraft Studio (@z121245017-ai)]
-- package updates
+- closed narrow server race where an in-flight account recovery could complete after recovery words were replaced or another recovery ran [thanks to The one (@startebessa12000-blip)]
+- added a check in the web app that pinned values do not exist for new account creation [thanks to NovaCraft Studio (@z121245017-ai)]
+- closed other narrow server race conditions [found by Claude Code (@claude)]
+- clear more secrets from browser memory sooner [thanks to NovaCraft Studio (@z121245017-ai)]
+- removed pre-8.0.0 recovery proof fallback, enforcing domain separation between account recovery and word-replacement proofs
+- updated packages
 
 ## 8.0.7 (2026-12-02)
 

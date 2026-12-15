@@ -58,6 +58,7 @@ Thanks to the following security researchers:
 | destro4evr                                                          | 3        |
 | NovaCraft Studio (@z121245017-ai)                                   | 2        |
 | CapsenR                                                             | 2        |
+| The one (@startebessa12000-blip)                                    | 1        |
 | Aakash (@aaka3h)                                                    | 1        |
 | Leonardo Oliveira (@L30N4RDO-D)                                     | 1        |
 | David (@pythonyx135793)                                             | 1        |
