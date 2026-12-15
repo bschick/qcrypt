@@ -227,7 +227,13 @@ async function _decryptStreamImpl(
 
       // Recursion moves inward, and only the outermost loop describes the stored bytes, so onDone stops here
       if (cdInfo.lp > 1) {
-         return await _decryptStreamImpl(readableStream, keyProvider, undefined, cdInfo.lp - 1, cdInfo.lpEnd);
+         try {
+            return await _decryptStreamImpl(readableStream, keyProvider, undefined, cdInfo.lp - 1, cdInfo.lpEnd);
+         } catch (err) {
+            // An inner loop can fail after this loop has decrypted the data it read
+            decipher.errorState();
+            throw err;
+         }
       }
 
       return readableStream;

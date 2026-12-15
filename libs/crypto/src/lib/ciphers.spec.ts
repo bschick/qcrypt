@@ -859,7 +859,7 @@ describe('Encryption and decryption', () => {
          });
       };
 
-      roundTripBlockN(makePwdKP, cc.ICOUNT_MIN);
+      await roundTripBlockN(makePwdKP, cc.ICOUNT_MIN);
    });
 
    it('round trip blockN, all algorithms, PWDKeyProvider with custom AD', async () => {
@@ -883,7 +883,7 @@ describe('Encryption and decryption', () => {
          );
       };
 
-      roundTripBlockN(makePwdKP, cc.ICOUNT_MIN);
+      await roundTripBlockN(makePwdKP, cc.ICOUNT_MIN);
    });
 
    it('round trip blockN, all algorithms, MasterKeyKeyProvider', async () => {
@@ -893,7 +893,7 @@ describe('Encryption and decryption', () => {
          return new MasterKeyKeyProvider(masterKey.slice(0));
       };
 
-      roundTripBlockN(makeMasterKP, 0);
+      await roundTripBlockN(makeMasterKP, 0);
    });
 
    it('round trip blockN, all algorithms, MasterKeyKeyProvider with custom AD', async () => {
@@ -903,7 +903,7 @@ describe('Encryption and decryption', () => {
          return new MasterKeyKeyProvider(masterKey.slice(0), 'some-user-id');
       };
 
-      roundTripBlockN(makeMasterKP, 0);
+      await roundTripBlockN(makeMasterKP, 0);
    });
 
    it('custom AD is bound even though it is absent from the ciphertext', async () => {

@@ -1,5 +1,13 @@
 # CHANGELOG.md
 
+## 8.0.8 (TBD)
+
+#### Security
+
+- added check that client-side pinned values do not exist for new account creation [thanks to NovaCraft Studio (@z121245017-ai)]
+- release specific browser in-memory secrets sooner [thanks to NovaCraft Studio (@z121245017-ai)]
+- package updates
+
 ## 8.0.7 (2026-12-02)
 
 #### Changes

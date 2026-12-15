@@ -125,12 +125,15 @@ export class KeystoreService {
       const purposeBytes = new TextEncoder().encode(purpose);
       const data = concatArrays([purposeBytes, pkId]);
 
-      const derivedBytes = await crypto.subtle.sign('HMAC', masterKey, data);
-      if (derivedBytes.byteLength !== cc.KEY_BYTES * 2) {
-         throw new Error(`Invalid derived key length: ${derivedBytes.byteLength}`);
+      const derivedBytes = new Uint8Array(await crypto.subtle.sign('HMAC', masterKey, data));
+      try {
+         if (derivedBytes.byteLength !== cc.KEY_BYTES * 2) {
+            throw new Error(`Invalid derived key length: ${derivedBytes.byteLength}`);
+         }
+         return derivedBytes.slice(cc.KEY_BYTES);
+      } finally {
+         derivedBytes.fill(0);
       }
-
-      return new Uint8Array(derivedBytes.slice(cc.KEY_BYTES));
    }
 
    private async _newMasterKey(slot: string): Promise<CryptoKey> {

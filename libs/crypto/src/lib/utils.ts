@@ -223,6 +223,10 @@ export function streamFromBase64(b64: string): ReadableStream<Uint8Array> {
    return streamFromBytes(base64ToBytes(b64));
 }
 
+// BACKWARD COMPAT: this set holds each reader while it has a pending BYOB read, because Chromium may garbage
+// collect a Blob stream that is still in use. See https://issues.chromium.org/issues/574627778
+const pendingBYOBReaders = new Set<ReadableStreamBYOBReader>();
+
 export class BYOBStreamReader {
    private _reader: ReadableStreamBYOBReader | ReadableStreamDefaultReader;
    private _extra?: Uint8Array<ArrayBuffer>;
@@ -279,17 +283,22 @@ export class BYOBStreamReader {
       let readBytes = 0;
       let streamDone = false;
 
-      while (readBytes < targetBytes) {
-         const { done, value } = await reader.read(new Uint8Array(buffer, readBytes, targetBytes - readBytes));
+      pendingBYOBReaders.add(reader);
+      try {
+         while (readBytes < targetBytes) {
+            const { done, value } = await reader.read(new Uint8Array(buffer, readBytes, targetBytes - readBytes));
 
-         if (value) {
-            readBytes += value.byteLength;
-            buffer = value.buffer;
+            if (value) {
+               readBytes += value.byteLength;
+               buffer = value.buffer;
+            }
+            streamDone = done;
+            if (done || (breakOnStall && !value?.byteLength)) {
+               break;
+            }
          }
-         streamDone = done;
-         if (done || (breakOnStall && !value?.byteLength)) {
-            break;
-         }
+      } finally {
+         pendingBYOBReaders.delete(reader);
       }
 
       return [new Uint8Array(buffer, 0, readBytes), streamDone];

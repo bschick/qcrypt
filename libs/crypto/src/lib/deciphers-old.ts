@@ -19,13 +19,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
-import { constantTimeCompare, getSodium } from './crypto';
+import { constantTimeCompare } from './crypto';
 import * as cc from './cipher.consts';
 import { numToBytes, BYOBStreamReader, ensureArrayBuffer, concatArrays, logError } from './utils';
 
 import { Decipher, CipherState, Extractor, type CipherDataInfo } from './ciphers-current';
 import { ModifiedDataError, ForgedDataError } from './errors';
-import type { KeyProvider } from './keys';
+import { keyedHash, type KeyProvider } from './keys';
 
 export class DecipherV1 extends Decipher {
    /* V1 CipherData Layout (it was a bit brain-dead, but it wasn't written to files)
@@ -466,15 +466,12 @@ export class DecipherV4 extends Decipher {
       const encVer = numToBytes(this._blockData.ver, cc.VER_BYTES);
       const encSizeBytes = numToBytes(this._blockData.payloadSize, cc.PAYLOAD_SIZE_BYTES + cc.FLAGS_BYTES);
 
-      const sodium = getSodium();
       const sk = await this._keyProvider.getSigningKey();
-      const state = sodium.crypto_generichash_init(sk, cc.MAC_BYTES);
-      sodium.crypto_generichash_update(state, encVer);
-      sodium.crypto_generichash_update(state, encSizeBytes);
-      sodium.crypto_generichash_update(state, this._blockData.additionalData);
-      sodium.crypto_generichash_update(state, this._blockData.encryptedData);
-
-      const testMac = sodium.crypto_generichash_final(state, cc.MAC_BYTES);
+      const testMac = keyedHash(
+         sk,
+         [encVer, encSizeBytes, this._blockData.additionalData, this._blockData.encryptedData],
+         cc.MAC_BYTES,
+      );
       const validMac: boolean = constantTimeCompare(this._blockData.mac, testMac);
 
       if (validMac) {
@@ -548,18 +545,12 @@ export class DecipherV5 extends DecipherV4 {
       const encSizeBytes = numToBytes(this._blockData.payloadSize, cc.PAYLOAD_SIZE_BYTES);
       const encFlags = numToBytes(this._blockData.flags!, cc.FLAGS_BYTES);
 
-      const sodium = getSodium();
       const sk = await this._keyProvider.getSigningKey();
-      const state = sodium.crypto_generichash_init(sk, cc.MAC_BYTES);
-
-      sodium.crypto_generichash_update(state, encVer);
-      sodium.crypto_generichash_update(state, encSizeBytes);
-      sodium.crypto_generichash_update(state, encFlags);
-      sodium.crypto_generichash_update(state, this._blockData.additionalData);
-      sodium.crypto_generichash_update(state, this._blockData.encryptedData);
-      sodium.crypto_generichash_update(state, this._lastMac);
-
-      const testMac = sodium.crypto_generichash_final(state, cc.MAC_BYTES);
+      const testMac = keyedHash(
+         sk,
+         [encVer, encSizeBytes, encFlags, this._blockData.additionalData, this._blockData.encryptedData, this._lastMac],
+         cc.MAC_BYTES,
+      );
       const validMac: boolean = constantTimeCompare(this._blockData.mac, testMac);
 
       if (validMac) {

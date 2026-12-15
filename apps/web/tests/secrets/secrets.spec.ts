@@ -623,6 +623,22 @@ for (const prf of [true, false]) {
          });
          await signOut('flushing the cached password');
 
+         // A password that is still cached when the app navigates to another page
+         const cachedAtNavigation = newMessage('cachedAtNavigation', 'AEGIS-256', false);
+         await signIn(authenticator1);
+         await selectCipher('AEGIS 256');
+         await setCacheTime(600);
+         await encrypt(page, tracker, user, cachedAtNavigation);
+         await expect(page.locator('button.clear-button')).toBeVisible();
+         await clearTextBoxes(page);
+         await page.getByRole('button', { name: 'Help' }).click();
+         await page.getByRole('menuitem', { name: 'Overview' }).click();
+         await expect(page).toHaveURL(/\/help\/overview/);
+         await checkpoint('after navigating away with a cached password');
+         await page.getByRole('button', { name: 'Quick Crypt' }).click();
+         await expect(page.getByRole('button', { name: 'Encryption Mode' })).toBeVisible({ timeout: 10000 });
+         await signOut('navigating away with a cached password');
+
          // A password that is still cached at sign-out
          const cachedAtSignOut = newMessage('cachedAtSignOut', 'AEGIS-256', false);
          await signIn(authenticator1);
