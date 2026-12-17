@@ -53,7 +53,13 @@
     lka  link recovery    consistent read, which must find no P, as on an account registered before
     lkb                   recovery words; the delete-all that confirm makes under WRITE_PATH; store
                           recover challenge bound to (no P, N as read + 1)
-    obs_* observers       one consistent verification for each of holders a, s, t and r; a request
+    up   PRF upgrade      verifyCookie, whose read must find a no-PRF account with P; read the version;
+    up2                   query the passkeys; one transaction that creates u1 (up2: u2), deletes the
+                          queried passkeys and writes prf, userCredEnc under P as read, L = u1 and
+                          N + 1, bumping the version. It is conditioned on the cookie's N, on P as read
+                          and on the version, and a failure is decided as for add passkey. up2 is a
+                          second upgrade, with its own passkey and cookie
+    obs_* observers       one consistent verification for each of holders a, s, t, r, u and w; a request
                           writes nothing, so one observer per token, scheduled anywhere, covers
                           every placement. Holder q, the second recover/verify's cookie, has none:
                           no variant runs logout together with a second recover/verify, and I4's
@@ -135,7 +141,13 @@
   recover3_key is recover3's P condition. verify_read_session is recover/verify's check of L and N at
   its version read, verify_count its passkey count; verify_lempty, verify_session and verify_version
   are the L, N and version conditions of its transaction. Under WRITE_PATH recover/verify has no
-  verify_read_session or verify_lempty.
+  verify_read_session or verify_lempty. upgrade_session, upgrade_key and upgrade_version are the N,
+  P and version conditions of the PRF upgrade's transaction. recover3_item has recover3's response
+  take prf from its read instead of from the item its write returns.
+  The Users record also holds prf and E, the key its userCredEnc is under: the word set of P on a PRF
+  account, KMS on a no-PRF one. The account starts no-PRF in a variant that runs the PRF upgrade and
+  on a legacy account, and PRF otherwise. A passkey that add passkey or recover/verify creates on a read that found a no-PRF
+  account has no passkey userCredEnc, which noCdp records.
   The variants and their expected outcomes are in the VARIANTS block at the end.
 *)
 EXTENDS Naturals, Sequences, FiniteSets
@@ -152,10 +164,11 @@ ASSUME DROP \subseteq {"logout_session", "replace_session", "delete_session", "a
                        "add_session", "delete_last_session", "delete_last_version", "delete_last_exists",
                        "delete_other_session", "delete_other_version", "delete_other_exists", "delete_flag",
                        "sweep_session", "sweep_version", "sweep_key", "recover3_key", "verify_read_session",
-                       "verify_count", "verify_lempty", "verify_session", "verify_version"}
+                       "verify_count", "verify_lempty", "verify_session", "verify_version", "upgrade_session",
+                       "upgrade_key", "upgrade_version", "recover3_item"}
 
 NONE == "none"
-Holders == {"a", "s", "t", "r", "q"}
+Holders == {"a", "s", "t", "r", "q", "u", "w"}
 \* Each sign-in request receives its own cookie
 SignInIds == {"si", "si2"}
 SHolderOf == [id \in SignInIds |-> IF id = "si" THEN "s" ELSE "t"]
@@ -177,25 +190,36 @@ ConfirmIds == {"cfa", "cfb"}
 VerifyIds == {"rva", "rvb"}
 PkOf == [id \in VerifyIds |-> IF id = "rva" THEN "r1" ELSE "r2"]
 VHolderOf == [id \in VerifyIds |-> IF id = "rva" THEN "r" ELSE "q"]
-ObsIds == {"obs_a", "obs_s", "obs_t", "obs_r"}
-HolderOf == [id \in ObsIds |-> IF id = "obs_a" THEN "a" ELSE IF id = "obs_s" THEN "s" ELSE IF id = "obs_t" THEN "t" ELSE "r"]
+\* Each PRF upgrade request registers its own passkey and receives its own cookie
+UpgradeIds == {"up", "up2"}
+UPkOf == [id \in UpgradeIds |-> IF id = "up" THEN "u1" ELSE "u2"]
+UHolderOf == [id \in UpgradeIds |-> IF id = "up" THEN "u" ELSE "w"]
+ObsIds == {"obs_a", "obs_s", "obs_t", "obs_r", "obs_u", "obs_w"}
+HolderOf == [id \in ObsIds |-> CASE id = "obs_a" -> "a" [] id = "obs_s" -> "s" [] id = "obs_t" -> "t"
+                                 [] id = "obs_r" -> "r" [] id = "obs_u" -> "u" [] OTHER -> "w"]
 NOTOK == [L |-> NONE, N |-> 0]
-NOREC == [L |-> NONE, N |-> 0, P |-> NONE]
+NOREC == [L |-> NONE, N |-> 0, P |-> NONE, prf |-> FALSE, E |-> NONE]
+\* E is the key the Users userCredEnc is under: the word set of P on a PRF account, KMS on a no-PRF one
+KMS == "kms"
+\* The account starts no-PRF in a variant that runs the PRF upgrade, and on a legacy account, which
+\* predates PRF
+PrfAtStart == ~LEGACY /\ UpgradeIds \cap ACTIVE = {}
+InitUsers == [L |-> "c0", N |-> 0, P |-> InitWords, prf |-> PrfAtStart, E |-> IF PrfAtStart THEN InitWords ELSE KMS]
 NOCHAL == [purpose |-> NONE, rec3 |-> NONE, P |-> NONE, N |-> 0, len |-> 0]
 Matches(rec, t) == rec.L = t.L /\ rec.N = t.N
 
 (* --algorithm state {
 variables
-   users = [L |-> "c0", N |-> 0, P |-> InitWords],
+   users = InitUsers,
    userExists = TRUE,
    recovering = FALSE,
    credVersion = 0,
-   hist = << [L |-> "c0", N |-> 0, P |-> InitWords] >>,
+   hist = << InitUsers >>,
    auths = {"c0"},
    authsHist = << {"c0"} >>,
    chals = {},
-   tok = [a |-> [L |-> "c0", N |-> 0], s |-> NOTOK, t |-> NOTOK, r |-> NOTOK, q |-> NOTOK],
-   issued = [a |-> TRUE, s |-> FALSE, t |-> FALSE, r |-> FALSE, q |-> FALSE],
+   tok = [a |-> [L |-> "c0", N |-> 0], s |-> NOTOK, t |-> NOTOK, r |-> NOTOK, q |-> NOTOK, u |-> NOTOK, w |-> NOTOK],
+   issued = [a |-> TRUE, s |-> FALSE, t |-> FALSE, r |-> FALSE, q |-> FALSE, u |-> FALSE, w |-> FALSE],
    issueH = [hld \in Holders |-> 1],
    issueA = [hld \in Holders |-> 1],
    bornDead = [hld \in Holders |-> FALSE],
@@ -214,6 +238,13 @@ variables
    completed = {},
    \* The passkeys whose add request has passed verifyCookie
    addAuthorized = {},
+   \* The passkeys created without a passkey userCredEnc
+   noCdp = IF PrfAtStart THEN {} ELSE {"c0"},
+   \* For each holder: the sign-in that issued its cookie answered prf: false, from a read made before a
+   \* PRF upgrade's switch that had committed by the time the cookie was issued
+   noPrfReply = [hld \in Holders |-> FALSE],
+   \* The prf of each recover3 response
+   rec3Prf = [rid \in Rec3Ids |-> FALSE],
    violations = {},
    seen = {};
 
@@ -257,13 +288,15 @@ macro VerifyCookie(auth) {
          rec \in { rr \in UsersReads(h) : Matches(rr, tok[h]) },
          seenAuths \in { aa \in AuthsReads(h) : tok[h].L \in aa }) {
       auth := [t |-> tok[h], snap |-> rec];
-      violations := violations \cup (IF bornDead[h] THEN {"deleted_passkey_session_accepted"} ELSE {});
+      violations := violations
+         \cup (IF bornDead[h] THEN {"deleted_passkey_session_accepted"} ELSE {})
+         \cup (IF noPrfReply[h] THEN {"noprf_reply_session_accepted"} ELSE {});
    };
 }
 
 \* recover/verify's session start: L set to the request's passkey, N incremented, and the cookie issued
 macro StartSession(pk, hld, rid) {
-   with (newRec = [L |-> pk, N |-> users.N + 1, P |-> users.P]) {
+   with (newRec = [users EXCEPT !.L = pk, !.N = users.N + 1]) {
       issueH[hld] := Len(hist) + 1;
       users := newRec; hist := Append(hist, newRec);
       tok[hld] := [L |-> pk, N |-> newRec.N];
@@ -281,25 +314,28 @@ macro StartSession(pk, hld, rid) {
       \cup (IF recWords[rid] \in {"w1", "w2"} THEN {"recovery_done_new_words"} ELSE {})
       \cup (IF \E other \in deleteAllRids : other # rid THEN {"recovery_done_after_partial_confirm"} ELSE {})
       \cup (IF pk \notin auths THEN {"born_dead_cookie"} ELSE {})
-      \cup (IF \E other \in {"r", "q"} : other # hld /\ issued[other] THEN {"both_recoveries_done"} ELSE {});
+      \cup (IF \E other \in {"r", "q"} : other # hld /\ issued[other] THEN {"both_recoveries_done"} ELSE {})
+      \cup (IF users.prf /\ ~PrfAtStart THEN {"recovery_done_after_upgrade"} ELSE {});
 }
 
 process (SignIn \in SignInIds)
-variables cred = NONE, patched = FALSE, nAfter = 0, usersFirst = TRUE, siHolder = SHolderOf[self];
+variables cred = NONE, patched = FALSE, nAfter = 0, usersFirst = TRUE, siHolder = SHolderOf[self], siPrf = FALSE;
 {
+\* The passkey lookup, and the Users read whose prf and userCredEnc the response carries
 M1: await self \in ACTIVE;
     with (c \in auths) { cred := c; };
+    siPrf := users.prf;
     either { usersFirst := TRUE; } or { usersFirst := FALSE; };
 M2: if (usersFirst) {
 Mb1:   await userExists /\ (~BLOCK_SIGNIN \/ ~recovering);
-       with (newRec = [L |-> cred, N |-> users.N + 1, P |-> users.P]) {
+       with (newRec = [users EXCEPT !.L = cred, !.N = users.N + 1]) {
           users := newRec; hist := Append(hist, newRec); nAfter := newRec.N;
        };
 Ma1:   patched := cred \in auths;
     } else {
 Ma2:   patched := cred \in auths;
 Mb2:   await userExists /\ (~BLOCK_SIGNIN \/ ~recovering);
-       with (newRec = [L |-> cred, N |-> users.N + 1, P |-> users.P]) {
+       with (newRec = [users EXCEPT !.L = cred, !.N = users.N + 1]) {
           users := newRec; hist := Append(hist, newRec); nAfter := newRec.N;
        };
     };
@@ -309,8 +345,11 @@ M4: if (patched) {
        issueH[siHolder] := Len(hist);
        issueA[siHolder] := Len(authsHist);
        bornDead[siHolder] := cred \notin auths;
+       \* A PRF upgrade's switch committed after M1's read, so the response says prf: false on a PRF account
+       noPrfReply[siHolder] := ~siPrf /\ users.prf;
        seen := seen
           \cup (IF cred \notin auths THEN {"born_dead_cookie"} ELSE {})
+          \cup (IF ~siPrf /\ users.prf THEN {"signin_noprf_reply_after_switch"} ELSE {})
           \cup (IF \E other \in {"s", "t"} : other # siHolder /\ issued[other] THEN {"both_signins_done"} ELSE {})
           \* N moved since this request's write, and only a sign-in sets L to c0 or c1, so the other sign-in's
           \* write came after this one's
@@ -327,7 +366,7 @@ LO1: await self \in ACTIVE;
 \* COND_WRITES on the cookie's (L, N). The request answers 200 whether or not the patch commits
 LO2: if (userExists /\ Checked("logout_session", SessionCondition(loAuth))) {
         violations := violations \cup SessionWriteFlags(loAuth, "I5_logout");
-        with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
+        with (newRec = [users EXCEPT !.L = NONE, !.N = users.N + 1]) {
            users := newRec; hist := Append(hist, newRec);
         };
      };
@@ -340,6 +379,8 @@ variables apAuth = [t |-> NOTOK, snap |-> NOREC], apVer = 0;
 PV1: await self \in ACTIVE;
      VerifyCookie(apAuth);
      addAuthorized := addAuthorized \cup {NewPasskey[self]};
+     \* The passkey carries a passkey userCredEnc only when the cookie's read found a PRF account
+     noCdp := noCdp \cup (IF apAuth.snap.prf THEN {} ELSE {NewPasskey[self]});
      if (~WRITE_PATH) {
         goto PV2;
      };
@@ -406,13 +447,17 @@ RW1: await self \in ACTIVE;
      VerifyCookie(rwAuth);
 RW2: await userExists /\ Checked("replace_session", SessionCondition(rwAuth));
      violations := violations \cup SessionWriteFlags(rwAuth, "I5_replace_words");
-     with (oldP = users.P, newRec = [L |-> users.L, N |-> users.N, P |-> NewWords[self]]) {
+     \* On an account the cookie's read found PRF, the write also stores userCredEnc under the new words
+     with (oldP = users.P,
+           newRec = [users EXCEPT !.P = NewWords[self], !.E = IF rwAuth.snap.prf THEN NewWords[self] ELSE users.E]) {
         users := newRec; hist := Append(hist, newRec);
         \* A legacy account has no words to replace
         replacedWords := replacedWords \cup (IF oldP = NONE THEN {} ELSE {oldP});
         \* The other replace's words, overwritten although this request's read did not return them
-        seen := seen \cup (IF \E other \in ReplaceIds : other # self /\ oldP = NewWords[other] /\ rwAuth.snap.P # oldP
-                           THEN {"replaces_overlap"} ELSE {});
+        seen := seen
+           \cup (IF \E other \in ReplaceIds : other # self /\ oldP = NewWords[other] /\ rwAuth.snap.P # oldP
+                 THEN {"replaces_overlap"} ELSE {})
+           \cup (IF rwAuth.snap.prf /\ ~PrfAtStart THEN {"words_replaced_after_upgrade"} ELSE {});
      };
 }
 
@@ -461,7 +506,7 @@ D3: if (userExists
              credVersion := credVersion + 1;
              with (own = (dpAuth.snap.L = cid)) {
                 if (own) {
-                   with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
+                   with (newRec = [users EXCEPT !.L = NONE, !.N = users.N + 1]) {
                       users := newRec; hist := Append(hist, newRec);
                    };
                 };
@@ -487,9 +532,8 @@ A3: await Checked("delete_session", SessionCurrent(dpAuth)) /\ (~COND_WRITES \/ 
        credVersion := credVersion + 1;
        if (COND_WRITES) {
           with (own = (dpAuth.snap.L = cid)) {
-             with (newRec = [L |-> IF own THEN NONE ELSE dpAuth.t.L,
-                             N |-> IF own THEN dpAuth.t.N + 1 ELSE dpAuth.t.N,
-                             P |-> users.P]) {
+             with (newRec = [users EXCEPT !.L = IF own THEN NONE ELSE dpAuth.t.L,
+                                          !.N = IF own THEN dpAuth.t.N + 1 ELSE dpAuth.t.N]) {
                 if (~Matches(users, newRec)) {
                    users := newRec; hist := Append(hist, newRec);
                 };
@@ -511,7 +555,7 @@ A5: if (dpAction = "deleteUser") {
           if (~COND_WRITES) {
              await userExists;
              violations := violations \cup SessionWriteFlags(dpAuth, "I5_delete_passkey");
-             with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
+             with (newRec = [users EXCEPT !.L = NONE, !.N = users.N + 1]) {
                 users := newRec; hist := Append(hist, newRec);
              };
           };
@@ -523,11 +567,12 @@ A5: if (dpAction = "deleteUser") {
 }
 
 process (Rec3 \in Rec3Ids)
-variables pRead = NONE, nAfter3 = 0;
+variables pRead = NONE, nAfter3 = 0, prfRead3 = FALSE;
 {
 \* The consistent Users read; the words proof needs P, so a legacy account has none to prove until words are set
 R1: await self \in ACTIVE /\ userExists /\ users.P # NONE;
     pRead := users.P;
+    prfRead3 := users.prf;
     recWords[self] := users.P;
     accepted := Append(accepted, self);
     violations := violations \cup (IF users.P \in replacedWords THEN {"I8_recover3"} ELSE {});
@@ -539,8 +584,12 @@ R2: await userExists;
        goto Done;
     } else {
        violations := violations \cup (IF recWords[self] \in replacedWords THEN {"I8_recover3"} ELSE {});
-       with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
+       with (newRec = [users EXCEPT !.L = NONE, !.N = users.N + 1]) {
           users := newRec; hist := Append(hist, newRec); nAfter3 := newRec.N;
+          \* The response's prf and userCredEnc come from the item the write returns, or under DROP
+          \* recover3_item from R1's read. A PRF upgrade's switch may have committed between the two
+          rec3Prf[self] := IF "recover3_item" \in DROP THEN prfRead3 ELSE newRec.prf;
+          seen := seen \cup (IF prfRead3 # newRec.prf THEN {"switch_inside_recover3"} ELSE {});
        };
        rec3Done := Append(rec3Done, self);
        recovering := TRUE;
@@ -587,7 +636,7 @@ CW3: if (userExists /\ Checked("sweep_session", users.N = cSnap.N) /\ Checked("s
         with (newAuths = auths \ snapAuths) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
         evicted := evicted \cup snapAuths;
         deleteAllRids := deleteAllRids \cup {cRid};
-        with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
+        with (newRec = [users EXCEPT !.L = NONE, !.N = users.N + 1]) {
            users := newRec; hist := Append(hist, newRec);
         };
         nAfterC := cSnap.N + 1;
@@ -618,13 +667,13 @@ C3: if (snapAuths \cap auths # {}) {
 C4: await userExists;
     if (~VERSION_SWEEP) {
        violations := violations \cup RecoveryWriteFlags(cRid, "I6_confirm", "I8_confirm");
-       with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
+       with (newRec = [users EXCEPT !.L = NONE, !.N = users.N + 1]) {
           users := newRec; hist := Append(hist, newRec); nAfterC := newRec.N;
        };
        sweptBefore[cRid] := EverExisted \cup addAuthorized;
     } else if (Checked("sweep_version", credVersion = snapVer) /\ Checked("sweep_session", users.N = snapN)) {
        violations := violations \cup RecoveryWriteFlags(cRid, "I6_confirm", "I8_confirm");
-       with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
+       with (newRec = [users EXCEPT !.L = NONE, !.N = users.N + 1]) {
           users := newRec; hist := Append(hist, newRec);
        };
        nAfterC := snapN + 1;
@@ -650,8 +699,14 @@ V0: await self \in ACTIVE /\ userExists /\ users.L = NONE;
 V1: if (vChal \in chals /\ vChal.P = vSnap.P /\ vChal.N = vSnap.N) {
        chals := chals \ {vChal};
        ridV := vChal.rec3;
-       violations := violations \cup (IF vChal.len # vSnapLen THEN {"recover_binding"} ELSE {});
+       \* The client runs the recovery in the mode recover3's response gave. A read that found the other mode
+       \* refuses its passkey
+       violations := violations
+          \cup (IF vChal.len # vSnapLen THEN {"recover_binding"} ELSE {})
+          \cup (IF vChal.rec3 \in Rec3Ids /\ rec3Prf[vChal.rec3] # vSnap.prf THEN {"recovery_mode_split"} ELSE {});
        seen := seen \cup (IF vChal.len # Len(hist) THEN {"recover_consumed_after_write"} ELSE {});
+       \* The passkey carries a passkey userCredEnc only when V0's read found a PRF account
+       noCdp := noCdp \cup (IF vSnap.prf THEN {} ELSE {myPk});
     } else {
        goto Done;
     };
@@ -739,7 +794,7 @@ K4: if (userExists /\ Checked("sweep_session", users.N = lSnap.N) /\ Checked("sw
        with (newAuths = auths \ lAuths) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
        evicted := evicted \cup lAuths;
        deleteAllRids := deleteAllRids \cup {self};
-       with (newRec = [L |-> NONE, N |-> users.N + 1, P |-> users.P]) {
+       with (newRec = [users EXCEPT !.L = NONE, !.N = users.N + 1]) {
           users := newRec; hist := Append(hist, newRec);
        };
        credVersion := credVersion + 1;
@@ -756,6 +811,54 @@ K4: if (userExists /\ Checked("sweep_session", users.N = lSnap.N) /\ Checked("sw
     };
 \* registrationOptions stores the recover challenge, bound to K1's P (none) and K1's N + 1
 K5: chals := chals \cup {[purpose |-> "recover", rec3 |-> self, P |-> lSnap.P, N |-> lSnap.N + 1, len |-> Len(hist)]};
+}
+
+process (Upgrade \in UpgradeIds)
+variables upAuth = [t |-> NOTOK, snap |-> NOREC], upVer = 0, upList = {}, upPk = UPkOf[self], upHolder = UHolderOf[self];
+{
+\* prfupgrade/verify. verifyCookie's read, without the consistent read the server makes on this route, so that
+\* no property rests on it. The request ends unless the read found a no-PRF account with P. The prfupgrade
+\* challenge, bound at options to the (P, N) of that route's read, is consumed against this read's; a binding
+\* that fails only ends the request, so the model takes it as passing
+U1: await self \in ACTIVE;
+    VerifyCookie(upAuth);
+    if (upAuth.snap.prf \/ upAuth.snap.P = NONE) {
+       goto Done;
+    };
+\* _getPasskeysState's consistent read of the version; a missing Users item ends the request
+U2: if (~userExists) {
+       goto Done;
+    } else {
+       upVer := credVersion;
+    };
+\* The consistent query of the passkeys the switch deletes
+U3: upList := auths;
+\* The switch, one transaction: create the new passkey with its passkey userCredEnc, delete the queried
+\* passkeys, and write prf := true, userCredEnc under P as U1 read it, L := the new passkey and N + 1, bumping
+\* the version. Its Users write is conditioned on the cookie's N, on P as U1 read it and on the version U2
+\* read. A failed condition with the version unchanged ends the request, while a moved version or a missing
+\* item goes back to U2
+U4: if (userExists /\ Checked("upgrade_session", SessionUnchanged(upAuth))
+        /\ Checked("upgrade_key", users.P = upAuth.snap.P) /\ Checked("upgrade_version", credVersion = upVer)) {
+       violations := violations \cup SessionWriteFlags(upAuth, "I5_upgrade");
+       with (newAuths = (auths \ upList) \cup {upPk}) { auths := newAuths; authsHist := Append(authsHist, newAuths); };
+       credVersion := credVersion + 1;
+       with (newRec = [users EXCEPT !.L = upPk, !.N = users.N + 1, !.prf = TRUE, !.E = upAuth.snap.P]) {
+          issueH[upHolder] := Len(hist) + 1;
+          users := newRec; hist := Append(hist, newRec);
+          tok[upHolder] := [L |-> upPk, N |-> newRec.N];
+       };
+       issued[upHolder] := TRUE;
+       issueA[upHolder] := Len(authsHist);
+       seen := seen \cup {"upgrade_done"};
+       goto Done;
+    } else if (userExists /\ credVersion = upVer) {
+       seen := seen \cup {"upgrade_refused"} \cup (IF users.prf THEN {"upgrade_refused_after_switch"} ELSE {});
+       goto Done;
+    } else {
+       seen := seen \cup {"upgrade_retried"};
+       goto U2;
+    };
 }
 
 process (Obs \in ObsIds)
@@ -794,6 +897,7 @@ Inv_I5_Logout == "I5_logout" \notin violations
 Inv_I5_AddPasskey == "I5_add_passkey" \notin violations
 Inv_I5_ReplaceWords == "I5_replace_words" \notin violations
 Inv_I5_DeletePasskey == "I5_delete_passkey" \notin violations
+Inv_I5_Upgrade == "I5_upgrade" \notin violations
 \* I6, one recovery at a time: a recovery's writes after its recover3 or link request commit only while no
 \* later recover3 or link request has committed, and a link request's delete-all commits only while no
 \* recover3 or link request has committed since its read
@@ -825,6 +929,17 @@ Inv_I9_Link == "I9_link" \notin violations
 Act_I12_CountersOnlyIncrease == [][users'.N >= users.N /\ credVersion' >= credVersion]_vars
 \* I17, L never changes alone: every write that changes L also increases N
 Act_I17_LChangesWithN == [][users'.L # users.L => users'.N > users.N]_vars
+\* I14, the recovery key and its userCred stay paired: on a PRF account, userCredEnc is under the words of P
+Inv_I14_RecoveryKeyPaired == users.prf => users.E = users.P
+\* I15, PRF state only moves to PRF: no write turns a PRF account into a no-PRF one
+Act_I15_PrfOnlyToPrf == [][users.prf => users'.prf]_vars
+\* I19, every passkey of a PRF account holds userCred: each has a passkey userCredEnc
+Inv_I19_PasskeysHoldUserCred == users.prf => auths \cap noCdp = {}
+\* A recovery's responses agree on prf: recover/verify's read finds the mode recover3's response gave
+Inv_RecoveryModeAgrees == "recovery_mode_split" \notin violations
+\* A sign-in whose response said prf: false from a read made before a PRF upgrade's switch never starts a
+\* session that verifyCookie accepts
+Inv_NoPrfReplySessionRefused == "noprf_reply_session_accepted" \notin violations
 
 \* S-B1, S-B2: a challenge is consumed only by a request whose Users read found the record unwritten
 \* since the challenge was stored. A write between that read and the consume goes undetected; the
@@ -870,6 +985,15 @@ NoLinkRefused == "link_refused" \notin seen
 NoBothRecoveriesDone == "both_recoveries_done" \notin seen
 NoConfirmConsumeAfterWrite == "confirm_consumed_after_write" \notin seen
 NoRecoverConsumeAfterWrite == "recover_consumed_after_write" \notin seen
+NoUpgradeDone == "upgrade_done" \notin seen
+NoUpgradeRetry == "upgrade_retried" \notin seen
+NoUpgradeRefused == "upgrade_refused" \notin seen
+NoUpgradeRefusedAfterSwitch == "upgrade_refused_after_switch" \notin seen
+NoWordsReplacedAfterUpgrade == "words_replaced_after_upgrade" \notin seen
+NoUpgradeTokenVerified == "verified_u" \notin seen
+NoNoPrfReplyAfterSwitch == "signin_noprf_reply_after_switch" \notin seen
+NoSwitchInsideRecover3 == "switch_inside_recover3" \notin seen
+NoRecoveryAfterUpgrade == "recovery_done_after_upgrade" \notin seen
 
 (* VARIANTS
 DEFAULTS STALE_WINDOW=1 COND_WRITES=FALSE BLOCK_SIGNIN=FALSE VERSION_SWEEP=FALSE CREATE_VERSION=FALSE STALE_LOOKUP=FALSE FRESH_CONSISTENT=FALSE VERIFY_TX=FALSE WRITE_PATH=FALSE LEGACY=FALSE LAST_FLAG=FALSE PASSKEY_LIMIT=0 DROP={}
@@ -937,5 +1061,16 @@ drop-sweep-key-link ACTIVE={"si","rw","lka","lkb","rva","obs_a","obs_s","obs_r"}
 drop-sweep-version-link ACTIVE={"si","ap","rw","lka","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:violated Inv_I9_Link:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-verify-version-link ACTIVE={"si","ap","rw","lka","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"verify_version"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:holds Inv_I9_Link:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
 drop-sweep-version-verify-count-link ACTIVE={"si","ap","rw","lka","rva","obs_a","obs_s","obs_r"} LEGACY=TRUE WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"sweep_version","verify_count"} Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_RecoverBinding:holds Inv_I6_Link:holds Inv_I6_RecoverVerify:holds Inv_I7_RecoveryEvicts:violated Inv_I9_Link:holds Inv_I5_AddPasskey:holds Inv_I5_ReplaceWords:holds Act_I12_CountersOnlyIncrease:holds Act_I17_LChangesWithN:holds
+write-path-upgrade-session ACTIVE={"si","lo","ap","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Inv_NoPrfReplySessionRefused:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds NoUpgradeDone:violated NoUpgradeRetry:violated NoUpgradeRefused:violated NoUpgradeTokenVerified:violated NoNoPrfReplyAfterSwitch:violated
+write-path-upgrade-session-stale ACTIVE={"si","lo","ap","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:violated Inv_I5_Logout:holds Inv_I5_AddPasskey:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Inv_NoPrfReplySessionRefused:violated Act_I15_PrfOnlyToPrf:holds NoUpgradeDone:violated
+write-path-upgrade-words ACTIVE={"si","rw","dp","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds NoUpgradeDone:violated NoUpgradeRetry:violated NoUpgradeRefused:violated NoUserDelete:violated NoWordsReplacedAfterUpgrade:violated
+write-path-upgrade-recovery ACTIVE={"rw","r3a","cfa","rva","up","obs_a","obs_r","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Inv_RecoveryModeAgrees:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds NoUpgradeDone:violated NoUpgradeRefused:violated NoSwitchInsideRecover3:violated NoRecoveryDone:violated NoRecoveryAfterUpgrade:violated
+drop-recover3-item-upgrade ACTIVE={"rw","r3a","cfa","rva","up","obs_a","obs_r","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"recover3_item"} Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Inv_RecoveryModeAgrees:violated
+write-path-two-upgrades ACTIVE={"si","ap","up","up2","obs_a","obs_s","obs_u","obs_w"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds NoUpgradeDone:violated NoUpgradeRefused:violated NoUpgradeRefusedAfterSwitch:violated
+drop-upgrade-session ACTIVE={"si","lo","ap","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"upgrade_session"} Inv_I5_Upgrade:violated Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds
+drop-upgrade-version ACTIVE={"si","lo","ap","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"upgrade_version"} Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:violated
+drop-upgrade-key ACTIVE={"si","rw","dp","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"upgrade_key"} Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:violated Inv_I19_PasskeysHoldUserCred:holds
+drop-add-session-upgrade ACTIVE={"si","lo","ap","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"add_session"} Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:violated
+drop-replace-session-upgrade ACTIVE={"si","rw","dp","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"replace_session"} Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:violated Inv_I19_PasskeysHoldUserCred:holds
 END VARIANTS *)
 =============================================================================

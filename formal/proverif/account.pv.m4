@@ -81,6 +81,8 @@ m4_changequote({{,}})m4_dnl
      login-noprf-db       SCN_LOGIN NOPRF LEAK_DB
      login-noprf-db-kms   SCN_LOGIN NOPRF LEAK_DB LEAK_KMS_NEW KEY_UI STORE RCV UNIQUSER NOBT
      login-noprf-db-kmsold  SCN_LOGIN NOPRF LEAK_DB LEAK_KMS_OLD KEY_UI
+     login-noprf-prfupgrade-net  SCN_LOGIN NOPRF PRFUPGRADE
+     login-noprf-prfupgrade-reach  SCN_LOGIN NOPRF PRFUPGRADE REACH_ONLY RCV STORE UNIQUSER
      recovery-noprf-net   SCN_RECOVERY NOPRF
      recovery-noprf-session  SCN_RECOVERY NOPRF LEAK_SESSION
      recovery-noprf-words  SCN_RECOVERY NOPRF LEAK_WORDS RCV STORE UNIQUSER NOBT PRECISE
@@ -131,6 +133,19 @@ m4_changequote({{,}})m4_dnl
      malicious-link-recovery  SCN_MALICIOUS LINK MAL_RECOVERY
      malicious-link-latepin  SCN_MALICIOUS LINK MUT_LATEPIN
      malicious-recovery-nomodecheck  SCN_MALICIOUS MAL_RECOVERY MUT_NOMODECHECK
+     malicious-prfupgrade  SCN_MALICIOUS EXISTING MAL_RECOVERY NOPRF PRFUPGRADE
+     malicious-prfupgrade-reach  SCN_MALICIOUS EXISTING MAL_RECOVERY NOPRF PRFUPGRADE REACH_ONLY STORE RCV UNIQUSER NOBT PRECISE
+     malicious-prfupgrade-keeppasskey  SCN_MALICIOUS EXISTING MAL_RECOVERY NOPRF PRFUPGRADE MUT_UPG_KEEPPASSKEY STORE RCV UNIQUSER NOBT
+     malicious-prfupgrade-keepwords  SCN_MALICIOUS EXISTING MAL_RECOVERY NOPRF PRFUPGRADE MUT_UPG_KEEPWORDS STORE RCV UNIQUSER NOBT
+     malicious-prfupgrade-keepkms  SCN_MALICIOUS EXISTING MAL_RECOVERY NOPRF PRFUPGRADE MUT_UPG_KEEPKMS STORE RCV UNIQUSER NOBT
+     malicious-prfupgrade-nomodecheck  SCN_MALICIOUS EXISTING MAL_RECOVERY NOPRF PRFUPGRADE MUT_NOMODECHECK STORE RCV UNIQUSER NOBT PRECISE
+     malicious-prfupgrade-firstuse  SCN_MALICIOUS EXISTING FIRSTUSE NOPRF PRFUPGRADE
+     malicious-prfupgrade-firstuse-nouicheck  SCN_MALICIOUS EXISTING FIRSTUSE NOPRF PRFUPGRADE MUT_NOUICHECK_UPG STORE RCV UNIQUSER NOBT
+     recovery-noprf-prfupgrade-net  SCN_RECOVERY NOPRF PRFUPGRADE
+     recovery-noprf-prfupgrade-session  SCN_RECOVERY NOPRF PRFUPGRADE LEAK_SESSION
+     recovery-noprf-prfupgrade-reach  SCN_RECOVERY NOPRF PRFUPGRADE REACH_ONLY RCV STORE UNIQUSER PRECISE
+     recovery-noprf-prfupgrade-cookieuc  SCN_RECOVERY NOPRF PRFUPGRADE LEAK_COOKIE_UC KEY_UI STORE RCV UNIQUSER NOBT PRECISE
+     recovery-noprf-prfupgrade-cookieuc-norecproof  SCN_RECOVERY NOPRF PRFUPGRADE LEAK_COOKIE_UC KEY_UI STORE RCV UNIQUSER NOBT PRECISE MUT_UPG_NORECPROOF
    END VARIANTS}} *)
 
 (* NOBT turns off backtracking in trace reconstruction. Under the restrictions, a derivation can
@@ -146,6 +161,11 @@ set traceBacktracking = false.
    some reconstructions combine two requests in one server session, or two sets of words in one
    recovery. Marking every action precise does not finish in practical time. *)
 m4_ifdef({{PRECISE}}, {{m4_define({{PREC}}, {{ [precise]}})}}, {{m4_define({{PREC}}, {{}})}})
+
+(* With PRFUPGRADE, PRECISE also marks Recovery's recover3 and recover/confirm reply inputs, for
+   the same reason. Without them, the recovery that follows the upgrade on an honest server is not
+   reconstructed: the derivation takes its recover/verify from Alice's registration. *)
+m4_ifdef({{PRFUPGRADE}}, {{m4_define({{UPGPREC}}, {{PREC}})}}, {{m4_define({{UPGPREC}}, {{}})}})
 
 (* With a malicious server there is no honest server process: the attacker answers on the public
    channel and learns every reply channel from the requests. EXISTING starts from an account
@@ -185,6 +205,11 @@ const SCR, SCW, SCG: bitstring [data].
 fun mR(bitstring, bitstring): bitstring [data].
 (* The message of the proof under sk_R at registration: u_i, the registration challenge and pk_U *)
 fun mG(bitstring, bitstring, bitstring): bitstring [data].
+m4_ifdef({{PRFUPGRADE}}, {{
+(* The PRF upgrade's requests and paths, its challenge purpose, and sc_GU, the context of its
+   proof under the new words' sk_R over mG (qcrypt/recovery/prfupgrade/v1) *)
+const UPGOPT, UPGVER, PATH_UPGOPT, PATH_UPGVER, PUPG, SCGU: bitstring [data].
+}})
 m4_ifdef({{MUT_REGSIGR_NOPKU}}, {{
 (* MUTATION: the proof under sk_R leaves out pk_U *)
 m4_define({{REGSIGR_PKU}}, {{EMPTY}})
@@ -373,10 +398,27 @@ event HandleTagged(bitstring, bitstring, key).
    account mode the server returned *)
 event Adopted(bitstring, bitstring, key, bitstring, bitstring).
 
-m4_ifdef({{STOLENWORDS}}, {{
+m4_ifdef({{STOLENWORDS}}, {{m4_define({{RECWORDS}})}})
+m4_ifdef({{PRFUPGRADE}}, {{m4_define({{RECWORDS}})}})
+m4_ifdef({{RECWORDS}}, {{
 (* A recovery's u_c passed the words' tag check: browser, the u_r of the words used, and that
    u_c *)
 event RecoveryWords(bitstring, bitstring, key).
+}})
+
+m4_ifdef({{PRFUPGRADE}}, {{
+(* prfupgrade/verify switched the account to PRF: user id, the new passkey's credential id, the
+   pk_R its challenge was bound to, cd_r, pk_U *)
+event ServerPrfUpgraded(bitstring, bitstring, bitstring, bitstring, bitstring).
+(* A browser sent prfupgrade/verify: browser, user id, the new passkey's credential id, the
+   words' pk_R, the challenge *)
+event ClientUpgrade(bitstring, bitstring, bitstring, bitstring, bitstring).
+(* The upgrade's reply passed the browser's checks: browser, user id, the u_c the PRF session
+   holds *)
+event ClientUpgraded(bitstring, bitstring, key).
+(* A sign-in that passed the browser's checks: browser, user id, the credential id the assertion
+   used, the u_c the session holds, the account mode *)
+event SignedInCred(bitstring, bitstring, bitstring, key, bitstring).
 }})
 
 (* A server reply's user id passed the browser's checks: the user id the browser already held
@@ -503,6 +545,21 @@ event UserCreated(bitstring, bitstring).
 m4_ifdef({{UNIQUSER}}, {{
 restriction ui: bitstring, s1: bitstring, s2: bitstring;
    event(UserCreated(ui, s1)) && event(UserCreated(ui, s2)) ==> s1 = s2.
+}})
+
+m4_ifdef({{PRFUPGRADE}}, {{
+(* The PRF upgrade's switch deletes the account's KMS copies of u_c, so the phase-1 database copy
+   holds none for an account that switched in phase 0: TLA+'s I14 and I15 for userCredEnc, and
+   reg/verify as the only writer of userCredEncOld (formal/README.md). Tables only grow, so this
+   restriction stands for the delete: an account the dump outputs a KMS copy for (KmsDumped)
+   never switched. Accounts that never switch are still dumped. Unlike the restrictions above, it
+   is on in the proof variants. MUT_UPG_KEEPKMS removes it, as for a backup or point-in-time copy
+   that still holds the KMS copy. *)
+event KmsDumped(bitstring).
+m4_ifdef({{MUT_UPG_KEEPKMS}}, {{}}, {{
+restriction ui: bitstring, id: bitstring, pkR: bitstring, cdr: bitstring, pkU: bitstring;
+   event(ServerPrfUpgraded(ui, id, pkR, cdr, pkU)) && event(KmsDumped(ui)) ==> false.
+}})
 }})
 
 (* ---------------------------------------------------------------------------------------- *)
@@ -644,6 +701,15 @@ m4_ifdef({{MUT_NOUV}}, {{
    get users(=uh, pkU: bitstring) in
    event ServerLogin(uh, credId, ch, pkU);
    LOGGED(AUTHVER, uh)
+m4_ifdef({{PRFUPGRADE}}, {{
+   (* The mode follows the passkey: one stored without cd_p gets the no-PRF reply. The code
+      answers from the account's prf flag, which the switch sets together with storing the new
+      passkey and deleting the old ones. *)
+   if cdp = EMPTY then (
+      get ucenc(=uh, enc: bitstring, encOld: bitstring) in
+      out(rc, (uh, PRF0, credId, key2bs(kms_dec(kmsNew, uh, enc)), cookie(uh, sid), csmac(skJWT, uh, sid)))
+   ) else out(rc, (uh, PRF1, credId, cdp, cookie(uh, sid), csmac(skJWT, uh, sid))).
+}}, {{
 m4_ifdef({{NOPRF}}, {{
    (* A no-PRF reply carries u_c, decrypted with the main KMS key
       (server.ts:makeLoginUserInfoResponse) *)
@@ -664,6 +730,7 @@ m4_ifdef({{STRIPLOGIN}}, {{
 }})
 }}, {{
    out(rc, (uh, PRF1, credId, cdp, cookie(uh, sid), csmac(skJWT, uh, sid))).
+}})
 }})
 }})
 
@@ -750,9 +817,14 @@ let SPasskeyVerify(net: channel) =
    get users(=sui, pkU: bitstring) in
    if authorized(ck, cs, pkU, POST, PATH_PKVER, bd, ch, sig, SCP) then
    event ServerAccept(sui, POST, PATH_PKVER, bd, ch, pkU);
+m4_ifdef({{PRFUPGRADE}}, {{
+   (* Either form is taken, and the cd_p stored with the passkey sets its mode. The code takes cd_p
+      only on a PRF account and requires it there; taking both forms only adds runs. *)
+}}, {{
 m4_ifdef({{NOPRF}}, {{
    (* A no-PRF account takes no cd_p (server.ts:postPasskeyVerify) *)
    if cdp = EMPTY then
+}})
 }})
 m4_ifdef({{MUT_UNBOUND}}, {{
    (* MUTATION: the pre-fix server took the user from the body and matched the challenge alone *)
@@ -802,12 +874,18 @@ m4_ifdef({{MUT_NOREPLNONCE}}, {{
 }}, {{
    event NonceStored(NWORDS, nR, st2);
 }})
+m4_ifdef({{PRFUPGRADE}}, {{
+   (* Either form is taken, and the cd_r stored with the words sets their mode, as at
+      passkeys/verify *)
+   insert recov(ui, pkR, cdr);
+}}, {{
 m4_ifdef({{NOPRF}}, {{
    (* A no-PRF account takes no cd_r (server.ts:putRecover3Key) *)
    if cdr = EMPTY then
    insert recov(ui, pkR, EMPTY);
 }}, {{
    insert recov(ui, pkR, cdr);
+}})
 }})
    event ServerReplaced(ui, pkR, pkU);
    LOGGED(REPLACE, ui)
@@ -832,12 +910,20 @@ let SRecover3(net: channel) =
    event ServerRecover3(ui, nR, pkU);
    LOGGED(REC3, ui)
    insert chal(PCONFIRM, chC, ui, (pkR, cnt));
+m4_ifdef({{PRFUPGRADE}}, {{
+   (* The mode follows the words: a set stored without cd_r gets the no-PRF reply *)
+   if cdr = EMPTY then (
+      get ucenc(=ui, enc: bitstring, encOld: bitstring) in
+      out(rc, (PRF0, chC, key2bs(kms_dec(kmsNew, ui, enc))))
+   ) else out(rc, (PRF1, chC, cdr)).
+}}, {{
 m4_ifdef({{NOPRF}}, {{
    (* A no-PRF reply carries u_c itself, decrypted with the main KMS key (server.ts:postRecover3) *)
    get ucenc(=ui, enc: bitstring, encOld: bitstring) in
    out(rc, (PRF0, chC, key2bs(kms_dec(kmsNew, ui, enc)))).
 }}, {{
    out(rc, (PRF1, chC, cdr)).
+}})
 }})
 
 (* POST recover/confirm: a proof under sk_U over the user id, the confirm challenge and the body,
@@ -879,9 +965,13 @@ let SRecoverVerify(net: channel) =
    RECEIVED
    let (=RECVER, bd: bitstring, sigU: bitstring) = req in
    let (rr: bitstring, ui: bitstring, ch: bitstring, cdp: bitstring) = bd in
+m4_ifdef({{PRFUPGRADE}}, {{
+   (* Either form is taken, as at passkeys/verify *)
+}}, {{
 m4_ifdef({{NOPRF}}, {{
    (* A no-PRF account takes no cd_p (server.ts:postRecoverVerify) *)
    if cdp = EMPTY then
+}})
 }})
    get users(=ui, pkU: bitstring) in
 m4_ifdef({{MUT_NORECVERIFYPROOF}}, {{
@@ -908,6 +998,14 @@ m4_ifdef({{MUT_NOBIND}}, {{
    event ServerCredAdded(ui, credId, credPk, pkU);
    event ServerRecovered(ui, credId, pkU);
    LOGGED(RECVER, ui)
+m4_ifdef({{PRFUPGRADE}}, {{
+   (* The reply's mode follows the request's form. The PRF reply ends with EMPTY so both replies
+      have the five fields that the browser's one input matches. *)
+   if cdp = EMPTY then (
+      get ucenc(=ui, enc: bitstring, encOld: bitstring) in
+      out(rc, (ui, PRF0, cookie(ui, sid), csmac(skJWT, ui, sid), key2bs(kms_dec(kmsNew, ui, enc))))
+   ) else out(rc, (ui, PRF1, cookie(ui, sid), csmac(skJWT, ui, sid), EMPTY)).
+}}, {{
 m4_ifdef({{NOPRF}}, {{
    (* A no-PRF reply carries u_c again (server.ts:postRecoverVerify) *)
    get ucenc(=ui, enc: bitstring, encOld: bitstring) in
@@ -915,26 +1013,100 @@ m4_ifdef({{NOPRF}}, {{
 }}, {{
    out(rc, (ui, PRF1, cookie(ui, sid), csmac(skJWT, ui, sid))).
 }})
+}})
+
+m4_ifdef({{PRFUPGRADE}}, {{
+(* GET prfupgrade/options, authorized: registration options for the new passkey, a challenge bound
+   to the account's pk_R and pk_U, and pk_R itself in place of its recoveryKeyId
+   (server.ts:getPrfUpgradeOptions). Only a no-PRF account, which has a KMS copy, is served. The
+   code also binds authCount. As at recover3, leaving it out only adds attacker runs. Since tables
+   only grow, any recovery key ever stored can be bound, and an account that switched is still
+   served. Both only add runs. *)
+let SPrfUpgradeOptions(net: channel) =
+   new ch: bitstring;
+   new rq: bitstring;
+   in(net, (req: bitstring, rc: channel));
+   RECEIVED
+   let (=UPGOPT, ck: bitstring, cs: bitstring, nP: bitstring, sig: bitstring) = req in
+   let ui = cookieUser(ck) in
+   get users(=ui, pkU: bitstring) in
+   if authorized(ck, cs, pkU, GET, PATH_UPGOPT, EMPTY, nP, sig, SCU) then
+   event ServerAccept(ui, GET, PATH_UPGOPT, EMPTY, nP, pkU);
+   get ucenc(=ui, enc: bitstring, encOld: bitstring) in
+   get recov(=ui, pkR: bitstring, cdr: bitstring) in
+   insert chal(PUPG, ch, ui, (pkR, pkU));
+   out(rc, (ch, ui, pkR)).
+
+(* POST prfupgrade/verify, authorized with a challenge-form proof over the body: the recovery proof
+   under the bound pk_R, before the consume so a request that fails it leaves the challenge; then
+   the new passkey, with UV, stored with cd_p, and the words' cd_r stored under that pk_R
+   (server.ts:postPrfUpgradeVerify). The switch's delete of the KMS copies is the restriction on
+   KmsDumped. Its deletes of the old passkeys and its N and v conditions are left out, which only
+   adds runs. The single (pk_R, cd_r) insert stands for its P condition, which TLA+'s I14 checks
+   (formal/README.md). *)
+let SPrfUpgradeVerify(net: channel) =
+   new st: bitstring; new sid: bitstring;
+   new rq: bitstring;
+   in(net, (req: bitstring, rc: channel));
+   RECEIVED
+   let (=UPGVER, ck: bitstring, cs: bitstring, sig: bitstring, bd: bitstring) = req in
+   let (rr: bitstring, ch: bitstring, cdp: bitstring, cdr: bitstring, sigR: bitstring) = bd in
+   let ui = cookieUser(ck) in
+   get users(=ui, pkU: bitstring) in
+   if authorized(ck, cs, pkU, POST, PATH_UPGVER, bd, ch, sig, SCP) then
+   event ServerAccept(ui, POST, PATH_UPGVER, bd, ch, pkU);
+   get ucenc(=ui, enc: bitstring, encOld: bitstring) in
+   if cdp <> EMPTY && cdr <> EMPTY then
+   get chal(=PUPG, =ch, =ui, bnd: bitstring) in
+   let (pkR: bitstring, pkUb: bitstring) = bnd in
+   if pkUb = pkU then
+m4_ifdef({{MUT_UPG_NORECPROOF}}, {{
+   (* MUTATION: the recovery proof is not checked *)
+}}, {{
+   if sig_verify(pkR, mG(ui, ch, pkU), sigR, SCGU) then
+}})
+   event Consumed(PUPG, ch, st);
+m4_ifdef({{MUT_UPG_KEEPPASSKEY}}, {{
+   (* MUTATION: the in-place upgrade keeps a passkey the account already has. rr carries its
+      credential id in place of a registration response. *)
+   let credId = rr in
+   get creds(=ui, =credId, credPk: bitstring, cdp0: bitstring) in
+}}, {{
+   let regr(credId: bitstring, credPk: bitstring, adata(=RPID, =UV1), cdj(=WA_CREATE, =ch, =ORIGIN)) = rr in
+   event ServerCredAdded(ui, credId, credPk, pkU);
+}})
+   event ServerPrfUpgraded(ui, credId, pkR, cdr, pkU);
+   insert creds(ui, credId, credPk, cdp);
+   insert recov(ui, pkR, cdr);
+   LOGGED(UPGVER, ui)
+   out(rc, (ui, PRF1, credId, cookie(ui, sid), csmac(skJWT, ui, sid))).
+}})
 
 (* Each endpoint serves honest browsers over TLS and the attacker's own client on c. Forwarding
    attacker requests into the TLS channel through a relay process gives the same access but
    makes query solving take hours. *)
-(* Each variant's server serves one account mode, or with DUALMODE both, picked at reg/verify *)
+(* Each variant's server serves one account mode, or with DUALMODE both, picked at reg/verify.
+   With PRFUPGRADE the accounts start no-PRF, and each passkey and word set has its own mode. *)
 m4_ifdef({{NOPRF}}, {{m4_define({{REGVERIFY}}, {{!SRegVerifyNoPrf(net)}})}},
    {{m4_ifdef({{DUALMODE}}, {{m4_define({{REGVERIFY}}, {{!SRegVerify(net) | !SRegVerifyNoPrf(net)}})}},
    {{m4_define({{REGVERIFY}}, {{!SRegVerify(net)}})}})}})
+m4_ifdef({{PRFUPGRADE}}, {{
+m4_define({{UPGRADE_ENDPOINTS}}, {{ | !SPrfUpgradeOptions(net) | !SPrfUpgradeVerify(net)}})
+}}, {{
+m4_define({{UPGRADE_ENDPOINTS}}, {{}})
+}})
 m4_ifdef({{PHASED}}, {{
 (* The honest server of phase 0, for an account that already exists: no registration *)
 let Endpoints(net: channel) =
    !SAuthOptions(net) | !SAuthVerify(net) | !SPasskeyOptions(net) | !SPasskeyVerify(net) |
-   !SReplaceWords(net) | !SRecover3(net) | !SRecoverConfirm(net) | !SRecoverVerify(net) | !SSession(net).
+   !SReplaceWords(net) | !SRecover3(net) | !SRecoverConfirm(net) | !SRecoverVerify(net) | !SSession(net)UPGRADE_ENDPOINTS.
 }}, {{
 m4_ifdef({{SCN_RECOVERY}}, {{
 (* GENERIC_API adds the generic authorized endpoint, which Alice's recovery never calls, so the
    log variants can test whether a recovery proof passes there *)
 let Endpoints(net: channel) =
    !SRegOptions(net) | REGVERIFY | !SReplaceWords(net) | !SRecover3(net) | !SRecoverConfirm(net) |
-   !SRecoverVerify(net) | !SSession(net)m4_ifdef({{GENERIC_API}}, {{ | !SApi(net)}}).
+   !SRecoverVerify(net) | !SSession(net)m4_ifdef({{GENERIC_API}}, {{ | !SApi(net)}})UPGRADE_ENDPOINTS.
 }}, {{
 m4_ifdef({{STRIPLOGIN}}, {{
 (* Registration and sign-in only: with requests and added passkeys present, saturation of the
@@ -944,7 +1116,7 @@ let Endpoints(net: channel) =
 }}, {{
 let Endpoints(net: channel) =
    !SRegOptions(net) | REGVERIFY | !SAuthOptions(net) | !SAuthVerify(net) | !SApi(net) |
-   !SPasskeyOptions(net) | !SPasskeyVerify(net) | !SSession(net).
+   !SPasskeyOptions(net) | !SPasskeyVerify(net) | !SSession(net)m4_ifdef({{PRFUPGRADE}}, {{ | !SReplaceWords(net)}})UPGRADE_ENDPOINTS.
 }})
 }})
 }})
@@ -977,7 +1149,11 @@ table passkeys(bitstring, bitstring, bitstring, bitstring, key).
 table registered(bitstring, bitstring, bitstring).
 (* Alice's recovery word sets: u_i, u_r, and the tag (NOTAG for a 24-word set) *)
 table words(bitstring, bitstring, bitstring, bitstring).
-table sessions(bitstring, bitstring, bitstring, key, bitstring, bitstring, bitstring).
+(* A browser's session: authenticator, browser, user id, u_c, pkId, cookie and CSRF token. With
+   PRFUPGRADE, also the account mode the session holds, which selects the form of add passkey and
+   replace words; SESSMODE adds that column. *)
+m4_ifdef({{PRFUPGRADE}}, {{m4_define({{SESSMODE}}, {{, $1}})}}, {{m4_define({{SESSMODE}}, {{}})}})
+table sessions(bitstring, bitstring, bitstring, key, bitstring, bitstring, bitstring{{}}SESSMODE(bitstring)).
 
 (* A signed authorized request, as apifetch.ts:nonceFetch builds it *)
 letfun mkProof(uc: key, ui: bitstring, mth: bitstring, pth: bitstring, bd: bitstring, nP: bitstring, r: bitstring) =
@@ -987,7 +1163,7 @@ letfun mkProof(uc: key, ui: bitstring, mth: bitstring, pth: bitstring, bd: bitst
    (authenticator.service.ts:_loginUser), and cd_u is u_c under k_L. ctag is the tag of the
    credential the session started from, and sprf the account mode the server returned. *)
 let StartSession(aid: bitstring, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring, kKS: key, nS: bitstring, ctag: bitstring, sprf: bitstring) =
-   insert sessions(aid, bid, ui, uc, pkId, ck, cs);
+   insert sessions(aid, bid, ui, uc, pkId, ck, cs{{}}SESSMODE(sprf));
    event SessionStarted(bid, ui, uc);
    event Adopted(bid, ui, uc, ctag, sprf);
    let cdu = mkAtRest(dsl(kKS, (SLOT, pkId)), ui, nS, key2bs(uc)) in
@@ -1003,7 +1179,7 @@ m4_ifdef({{LEAK_CDU}}, {{   out(c, (cdu, pkId)); }})
    signing an add-passkey request. *)
 let ApiRequests(aid: bitstring) =
    !new nP: bitstring; new r: bitstring; new rc: channel;
-   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring) in
+   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring{{}}SESSMODE({{smode: bitstring}})) in
    in(c, (mth: bitstring, bd: bitstring));
    let pth = PATH_API in
    event ClientSigned(ui, mth, pth, bd, nP);
@@ -1031,7 +1207,7 @@ let AddPasskey(aid: bitstring) =
    !new nP1: bitstring; new r1: bitstring; new rc1: channel;
    new credKey: key; new credId: bitstring; new nS: bitstring;
    new r2: bitstring; new rc2: channel;
-   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring) in
+   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring{{}}SESSMODE({{smode: bitstring}})) in
    event ClientSigned(ui, GET, PATH_PKOPT, EMPTY, nP1);
    out(tls, ((PKOPT, ck, cs, nP1, mkProof(uc, ui, GET, PATH_PKOPT, EMPTY, nP1, r1)), rc1));
    in(rc1, (ch: bitstring, oui: bitstring));
@@ -1044,11 +1220,16 @@ HANDLEUSER(oui, ui)
    insert passkeys(aid, hui, htg, credId, credKey);
    out(c, htg);
    let rr = regr(credId, credPk, adata(RPID, UV1), cdj(WA_CREATE, ch, ORIGIN)) in
+m4_ifdef({{PRFUPGRADE}}, {{
+   (* cd_p only in a session whose account mode is PRF (authenticator.service.ts:addPasskey) *)
+   let bd = (rr, ch, (if smode = PRF1 then mkAtRest(wa_prf(credKey, PS), ui, nS, key2bs(uc)) else EMPTY), ui) in
+}}, {{
 m4_ifdef({{NOPRF}}, {{
    (* A no-PRF account sends no cd_p (authenticator.service.ts:addPasskey) *)
    let bd = (rr, ch, EMPTY, ui) in
 }}, {{
    let bd = (rr, ch, mkAtRest(wa_prf(credKey, PS), ui, nS, key2bs(uc)), ui) in
+}})
 }})
    event ClientSigned(ui, POST, PATH_PKVER, bd, ch);
    out(tls, ((PKVER, ck, cs, sig_sign(userCredKey(uc), mU(ui, POST, PATH_PKVER, ch, sha256(bd)), SCP, r2), bd), rc2));
@@ -1094,6 +1275,7 @@ TAGCHECK({{HANDLE}}, tg, uctag(uc, ui))
    get pins(=bid, =sui, pprf: bitstring, ppk: bitstring) suchthat ppk <> sig_pk(userCredKey(uc)) in 0 else
    insert pins(bid, sui, sprf, sig_pk(userCredKey(uc)));
 m4_ifdef({{STRIPLOGIN}}, {{   event SignedInWith(bid, sui, credId, ch, ck, uc);}})
+m4_ifdef({{PRFUPGRADE}}, {{   event SignedInCred(bid, sui, credId, uc, sprf);}})
    event SessionUser(ui, sui);
    event ClientSignedIn(bid, sui, uc);
    StartSession(aid, bid, sui, uc, spkId, ck, cs, kKS, nS, tg, sprf).
@@ -1132,6 +1314,7 @@ UICHECK({{LOGIN}}, ui, sui)
 TAGCHECK({{HANDLE}}, tg, uctag(uc, ui))
       if ppk = sig_pk(userCredKey(uc)) then
       insert pins(aid, rui, sprf, sig_pk(userCredKey(uc)));
+m4_ifdef({{PRFUPGRADE}}, {{      event SignedInCred(aid, rui, credId, uc, sprf);}})
       event SessionUser(ui, rui);
       event ClientSignedIn(aid, rui, uc);
       StartSession(aid, aid, rui, uc, spkId, ck, cs, kKS, nS, tg, sprf)
@@ -1141,6 +1324,7 @@ TAGCHECK({{HANDLE}}, tg, uctag(uc, ui))
 TAGCHECK({{HANDLE}}, tg, uctag(uc, ui))
       get pins(=aid, =sui, pprf: bitstring, ppk: bitstring) suchthat ppk <> sig_pk(userCredKey(uc)) in 0 else
       insert pins(aid, sui, sprf, sig_pk(userCredKey(uc)));
+m4_ifdef({{PRFUPGRADE}}, {{      event SignedInCred(aid, sui, credId, uc, sprf);}})
       event SessionUser(ui, sui);
       event ClientSignedIn(aid, sui, uc);
       StartSession(aid, aid, sui, uc, spkId, ck, cs, kKS, nS, tg, sprf)
@@ -1220,7 +1404,7 @@ m4_define({{CONFIRMRECOVERY}}, {{
    event ClientConfirm(ui, chC);
    let cbd = (ui, chC) in
    out(tls, ((CONFIRM, cbd, sig_sign(userCredKey(uc), mU(ui, POST, PATH_CONFIRM, chC, sha256(cbd)), SCP, r2)), rc2));
-   in(rc2, (ch: bitstring, oui: bitstring));
+   in(rc2, (ch: bitstring, oui: bitstring))UPGPREC;
 }})
 
 (* recover3, recover/confirm, then recover/verify with a new passkey
@@ -1233,13 +1417,13 @@ let Recovery(aid: bitstring, bid: bitstring) =
    get words(=aid, ui: bitstring, ur: bitstring, wtg: bitstring)PREC in
    event ClientRecoverIntent(ui, nR);
    out(tls, ((REC3, ui, nR, sig_sign(recoveryKey(ur, ui), mR(ui, nR), SCR, r1)), rc1));
-   in(rc1, (sprf: bitstring, chC: bitstring, sdata: bitstring));
+   in(rc1, (sprf: bitstring, chC: bitstring, sdata: bitstring))UPGPREC;
    (* A PRF account sends cd_r, a no-PRF account sends u_c itself
       (authenticator.service.ts:recover3). Then the words' tag check, recover/confirm, and
       _finishRecovery's _checkAccountPin under the words' u_i. *)
    let uc = (if sprf = PRF1 then openAtRest(rsec(ur, ui), ui, sdata) else if sprf = PRF0 then bs2key(sdata)) in
 TAGCHECK({{WORDS}}, wtg, WORDSTAG(uc, ur, ui))
-m4_ifdef({{STOLENWORDS}}, {{   event RecoveryWords(bid, ur, uc);}})
+m4_ifdef({{RECWORDS}}, {{   event RecoveryWords(bid, ur, uc);}})
 CONFIRMRECOVERY
 CHECKPIN(bid, ui, sprf, uc)
    FinishRecovery(aid, bid, ui, uc, sprf, ch, oui, r3, credKey, credId, nS, rc3, kKS, nS2, wtg).
@@ -1265,7 +1449,7 @@ let RecoveryRegistered(aid: bitstring) =
       _finishRecovery's _checkAccountPin under the words' u_i. *)
    let uc = (if sprf = PRF1 then openAtRest(rsec(ur, ui), ui, sdata) else if sprf = PRF0 then bs2key(sdata)) in
 TAGCHECK({{WORDS}}, wtg, WORDSTAG(uc, ur, ui))
-m4_ifdef({{STOLENWORDS}}, {{   event RecoveryWords(aid, ur, uc);}})
+m4_ifdef({{RECWORDS}}, {{   event RecoveryWords(aid, ur, uc);}})
 CONFIRMRECOVERY
    if rui = ui then (
 CHECKPIN_REGISTERED(aid, ui, sprf, uc)
@@ -1334,7 +1518,7 @@ LINKPIN(aid, ui, sprf, uc)
 let ReplaceWords(aid: bitstring) =
    !new ur2: bitstring; new nR: bitstring; new rR: bitstring; new nP: bitstring; new r: bitstring;
    new nS: bitstring; new rc: channel;
-   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring) in
+   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring{{}}SESSMODE({{smode: bitstring}})) in
    (* 27 words, tagged with the session's u_c *)
    insert words(aid, ui, ur2, WORDSTAG(uc, ur2, ui));
    let skR = recoveryKey(ur2, ui) in
@@ -1344,16 +1528,97 @@ m4_ifdef({{MUT_ONECTX}}, {{
 }}, {{
    let sigR = sig_sign(skR, mR(ui, nR), SCW, rR) in
 }})
+m4_ifdef({{PRFUPGRADE}}, {{
+   (* cd_r only in a session whose account mode is PRF (authenticator.service.ts:changeRecoveryWords) *)
+   let bd = (sig_pk(skR), nR, sigR, (if smode = PRF1 then mkAtRest(rsec(ur2, ui), ui, nS, key2bs(uc)) else EMPTY)) in
+}}, {{
 m4_ifdef({{NOPRF}}, {{
    (* A no-PRF account sends no cd_r (authenticator.service.ts:changeRecoveryWords) *)
    let bd = (sig_pk(skR), nR, sigR, EMPTY) in
 }}, {{
    let bd = (sig_pk(skR), nR, sigR, mkAtRest(rsec(ur2, ui), ui, nS, key2bs(uc))) in
 }})
+}})
    event ClientReplace(ui, sig_pk(skR));
    event ClientSigned(ui, PUT, PATH_REPLACE, bd, nP);
    out(tls, ((REPLACE, ck, cs, nP, mkProof(uc, ui, PUT, PATH_REPLACE, bd, nP, r), bd), rc));
    in(rc, resp: bitstring).
+
+m4_ifdef({{PRFUPGRADE}}, {{
+(* The PRF upgrade, from a no-PRF session (authenticator.service.ts, the upgrade's steps 2 and 3):
+   new words through replace words, saved before the PUT as above, and the rest only after its
+   OK; then prfupgrade/options, whose pk_R must be the new words' (R3); a new passkey whose handle
+   is tagged from the session's u_c; and prfupgrade/verify with cd_p, cd_r and the proof under
+   sk_R over the challenge and pk_U. The reply must carry the session's user id, the new passkey
+   and the PRF mode, and it starts a PRF session. D6's re-authentication is left out: it guards an
+   unattended browser, and Reauth models the sign-in itself. MUT_UPG_KEEPWORDS keeps a word set
+   Alice already has, and MUT_UPG_KEEPPASSKEY the session's passkey. *)
+let PrfUpgrade(aid: bitstring) =
+   !new urU: bitstring; new nR: bitstring; new rR: bitstring; new nP: bitstring; new r: bitstring; new rc: channel;
+   new nP1: bitstring; new r1: bitstring; new rc1: channel;
+   new credKeyN: key; new credIdN: bitstring; new nS: bitstring; new nS2: bitstring; new rG: bitstring;
+   new r2: bitstring; new rc2: channel; new kKS: key; new nS3: bitstring;
+   (* With FIRSTUSE the lookup is [precise]. It reads one session per run, so this adds no
+      assumption. Without it, reconstruction there joins an upgrade to the PRF session another
+      upgrade started, which no run can follow. In the other variants it makes saturation run
+      past 900 s. *)
+   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring, =PRF0)m4_ifdef({{FIRSTUSE}}, {{ [precise]}}) in
+m4_ifdef({{MUT_UPG_KEEPWORDS}}, {{
+   (* MUTATION: no new words. cd_r and the proof under sk_R use a set Alice already has. *)
+   get words(=aid, =ui, ur: bitstring, wtgK: bitstring) in
+   let skR = recoveryKey(ur, ui) in
+}}, {{
+   let ur = urU in
+   let skR = recoveryKey(ur, ui) in
+   insert words(aid, ui, ur, WORDSTAG(uc, ur, ui));
+   let sigR = sig_sign(skR, mR(ui, nR), SCW, rR) in
+   let bd1 = (sig_pk(skR), nR, sigR, EMPTY) in
+   event ClientReplace(ui, sig_pk(skR));
+   event ClientSigned(ui, PUT, PATH_REPLACE, bd1, nP);
+   out(tls, ((REPLACE, ck, cs, nP, mkProof(uc, ui, PUT, PATH_REPLACE, bd1, nP, r), bd1), rc));
+   in(rc, =OK);
+}})
+   event ClientSigned(ui, GET, PATH_UPGOPT, EMPTY, nP1);
+   out(tls, ((UPGOPT, ck, cs, nP1, mkProof(uc, ui, GET, PATH_UPGOPT, EMPTY, nP1, r1)), rc1));
+   in(rc1, (ch: bitstring, oui: bitstring, pkR: bitstring));
+HANDLEUSER(oui, ui)
+   if pkR = sig_pk(skR) then
+m4_ifdef({{MUT_UPG_KEEPPASSKEY}}, {{
+   (* MUTATION: the in-place upgrade keeps the session's passkey and its handle, and sends its
+      credential id in place of a registration response *)
+   get passkeys(=aid, =ui, htg: bitstring, =pkId, credKey: key) in
+   let credId = pkId in
+   let rr = credId in
+}}, {{
+   let credKey = credKeyN in
+   let credId = credIdN in
+   let credPk = wa_pk(credKey) in
+   event AliceCredCreated(ui, credId, credPk);
+   event PasskeyHandle(ui, hui);
+   event HandleTagged(bid, hui, uc);
+   let htg = uctag(uc, hui) in
+   insert passkeys(aid, hui, htg, credId, credKey);
+   out(c, htg);
+   let rr = regr(credId, credPk, adata(RPID, UV1), cdj(WA_CREATE, ch, ORIGIN)) in
+}})
+   let cdp = mkAtRest(wa_prf(credKey, PS), ui, nS, key2bs(uc)) in
+   let cdr = mkAtRest(rsec(ur, ui), ui, nS2, key2bs(uc)) in
+   let sigG = sig_sign(skR, mG(ui, ch, sig_pk(userCredKey(uc))), SCGU, rG) in
+   let bd = (rr, ch, cdp, cdr, sigG) in
+   event ClientUpgrade(bid, ui, credId, sig_pk(skR), ch);
+   event ClientSigned(ui, POST, PATH_UPGVER, bd, ch);
+   out(tls, ((UPGVER, ck, cs, sig_sign(userCredKey(uc), mU(ui, POST, PATH_UPGVER, ch, sha256(bd)), SCP, r2), bd), rc2));
+   in(rc2, (sui: bitstring, sprf: bitstring, spkId: bitstring, ck2: bitstring, cs2: bitstring));
+UICHECK({{UPG}}, ui, sui)
+   if spkId = credId then
+   if sprf = PRF1 then
+   (* _loginUser: the userCred compare with the pin, then a PRF pin *)
+   get pins(=bid, =sui, pprf: bitstring, ppk: bitstring) suchthat ppk <> sig_pk(userCredKey(uc)) in 0 else
+   insert pins(bid, sui, PRF1, sig_pk(userCredKey(uc)));
+   event SessionUser(ui, sui);
+   event ClientUpgraded(bid, sui, uc);
+   StartSession(aid, bid, sui, uc, credId, ck2, cs2, kKS, nS3, htg, PRF1).
+}})
 
 (* The account mode the browser pins at registration *)
 m4_ifdef({{NOPRF}}, {{m4_define({{ACCTMODE}}, {{PRF0}})}}, {{m4_define({{ACCTMODE}}, {{PRF1}})}})
@@ -1485,7 +1750,11 @@ let DbDump() =
    (!get users(ui: bitstring, pkU: bitstring) in out(c, (ui, pkU)))
    | (!get recov(ui: bitstring, pkR: bitstring, cdr: bitstring) in out(c, (ui, pkR, cdr)))
    | (!get creds(ui: bitstring, credId: bitstring, credPk: bitstring, cdp: bitstring) in out(c, (ui, credId, credPk, cdp)))
+m4_ifdef({{PRFUPGRADE}}, {{
+   | (!get ucenc(ui: bitstring, enc: bitstring, encOld: bitstring) in event KmsDumped(ui); out(c, (ui, enc, encOld)))
+}}, {{
    | (!get ucenc(ui: bitstring, enc: bitstring, encOld: bitstring) in out(c, (ui, enc, encOld)))
+}})
    | (!get chal(pu: bitstring, ch: bitstring, cu: bitstring, bnd: bitstring) in out(c, (pu, ch, cu, bnd)))
    | out(c, (skJWT, kmsNew, kmsOld)).
 }})
@@ -1520,7 +1789,7 @@ event Reauthenticated(bitstring, bitstring, key).
 
 let Reauth(aid: bitstring) =
    !new rc1: channel; new rc2: channel; new kKS: key; new nS: bitstring;
-   get sessions(=aid, bid: bitstring, sui0: bitstring, uc0: key, pkId0: bitstring, ck0: bitstring, cs0: bitstring) in
+   get sessions(=aid, bid: bitstring, sui0: bitstring, uc0: key, pkId0: bitstring, ck0: bitstring, cs0: bitstring{{}}SESSMODE({{smode0: bitstring}})) in
    get passkeys(=aid, ui: bitstring, tg: bitstring, credId: bitstring, credKey: key) in
    out(tls, ((AUTHOPT, sui0), rc1));
    in(rc1, ch: bitstring);
@@ -1536,6 +1805,7 @@ UICHECK({{REAUTH}}, sui0, sui)
 TAGCHECK({{HANDLE}}, tg, uctag(uc, ui))
    get pins(=bid, =sui, pprf: bitstring, ppk: bitstring) suchthat ppk <> sig_pk(userCredKey(uc)) in 0 else
    insert pins(bid, sui, sprf, sig_pk(userCredKey(uc)));
+m4_ifdef({{PRFUPGRADE}}, {{   event SignedInCred(bid, sui, credId, uc, sprf);}})
    event SessionUser(ui, sui);
    event SessionUser(sui0, sui);
    event Reauthenticated(bid, sui, uc);
@@ -1548,19 +1818,30 @@ m4_ifdef({{SCN_MALICIOUS}}, {{
    (authenticator.service.ts:_restoreSession and _adoptPeerLogin): an authorized GET of
    /v1/session for a session the browser holds. The browser stops unless the reply carries the
    session's user id, then keeps the session under it with the reply's csrf token. The session
-   takes the reply's pkId without the code's comparison, as at sign-in, and the reply's account
-   mode is left out, since the model's session does not hold one. In the code, a session moved
-   to another user id or pkId also fails its next userCred read; the model's session holds u_c
-   itself, so a moved session keeps working. *)
+   takes the reply's pkId without the code's comparison, as at sign-in. With PRFUPGRADE the
+   session also takes the reply's account mode, after the pin's mode check
+   (authenticator.service.ts:_updateLoggedInUser), so a malicious server can move a no-PRF session
+   to PRF. Otherwise the mode is left out, since the model's session does not hold one. In the
+   code, a session moved to another user id or pkId also fails its next userCred read; the
+   model's session holds u_c itself, so a moved session keeps working. *)
 let RestoreSession(aid: bitstring) =
    !new nP: bitstring; new r: bitstring; new rc: channel;
-   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring) in
+   get sessions(=aid, bid: bitstring, ui: bitstring, uc: key, pkId: bitstring, ck: bitstring, cs: bitstring{{}}SESSMODE({{smode: bitstring}})) in
    event ClientSigned(ui, GET, PATH_SESSION, EMPTY, nP);
    out(tls, ((SESSION, ck, cs, nP, mkProof(uc, ui, GET, PATH_SESSION, EMPTY, nP, r)), rc));
+m4_ifdef({{PRFUPGRADE}}, {{
+   in(rc, (sui: bitstring, spkId: bitstring, scs: bitstring, sprf: bitstring));
+UICHECK({{SESSION}}, ui, sui)
+   if sprf = PRF0 || sprf = PRF1 then
+   get pins(=bid, =sui, =PRF1, ppk: bitstring) suchthat sprf = PRF0 in 0 else
+   event SessionUser(ui, sui);
+   insert sessions(aid, bid, sui, uc, spkId, ck, scs, sprf).
+}}, {{
    in(rc, (sui: bitstring, spkId: bitstring, scs: bitstring));
 UICHECK({{SESSION}}, ui, sui)
    event SessionUser(ui, sui);
    insert sessions(aid, bid, sui, uc, spkId, ck, scs).
+}})
 }})
 
 (* An unlocked device without the user: assertions without UV, and PRF output *)
@@ -1636,12 +1917,18 @@ m4_ifdef({{TWOACCOUNTS}}, {{
 }})
 m4_ifdef({{SCN_RECOVERY}}, {{
     | ReplaceWords(aid) | !Recovery(aid, aid)
+m4_ifdef({{PRFUPGRADE}}, {{
+    | PrfUpgrade(aid)
+}})
 }})
 m4_ifdef({{SCN_LOGIN}}, {{
 m4_ifdef({{STRIPLOGIN}}, {{
     | !Login(aid, aid)
 }}, {{
     | !Login(aid, aid) | ApiRequests(aid) | AddPasskey(aid)
+m4_ifdef({{PRFUPGRADE}}, {{
+    | PrfUpgrade(aid)
+}})
 }})
 }})
 m4_ifdef({{SCN_MALICIOUS}}, {{
@@ -1651,10 +1938,20 @@ m4_ifdef({{PHASED}}, {{
        returns *)
     | !LoginRegistered(aid) | (!new bidF0: bitstring; Login(aid, bidF0)) | AddPasskey(aid)
     | ReplaceWords(aid)
+m4_ifdef({{PRFUPGRADE}}, {{
+    (* The upgrade, from any of those sessions. It is not repeated in phase 1: a no-PRF session
+       from before the switch cannot pass its re-authentication, and a session that an untagged
+       credential starts holds the server's u_c, so its upgrade adds nothing to add passkey and
+       replace words. *)
+    | PrfUpgrade(aid)
+}})
     (* Phase 1, with the attacker controlling the server *)
     | (phase 1; (MALICIOUS_ACTIVITY))
 }}, {{
     | MALICIOUS_ACTIVITY
+m4_ifdef({{PRFUPGRADE}}, {{
+    | PrfUpgrade(aid)
+}})
 }})
 }})
 m4_ifdef({{LEAK_DEVICE}}, {{
@@ -1782,6 +2079,15 @@ query user: bitstring, alice: sid, x: key;
 }}, {{
 query user: bitstring, alice: sid; event(ClientSignedIn(new aid[!1 = alice], user, new ucA[!1 = alice])).
 }})
+m4_ifdef({{PRFUPGRADE}}, {{
+(* The upgrade completes in Alice's browser, and a later sign-in with the switch's passkey gets a
+   PRF reply and adopts her own u_c *)
+query user: bitstring, alice: sid, x: key;
+   event(ClientUpgraded(new aid[!1 = alice], user, x)) && event(AliceUc(new aid[!1 = alice], x)).
+query u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, pk: bitstring, alice: sid, x: key;
+   event(ServerPrfUpgraded(u, id, pr, cd, pk)) && event(SignedInCred(new aid[!1 = alice], u, id, x, PRF1))
+   && event(AliceUc(new aid[!1 = alice], x)).
+}})
 }})
 
 process
@@ -1865,6 +2171,44 @@ query attacker(new ucA).
 }})
 query attacker(new ur).
 query attacker(new ur2).
+
+m4_ifdef({{PRFUPGRADE}}, {{
+(* The words of the PRF upgrade stay secret too *)
+query attacker(new urU).
+
+m4_ifdef({{LEAK_COOKIE_UC}}, {{
+(* A-G2 for the switch as a whole is left out here: a session with u_c can replace the words and
+   then upgrade, as A-V3 shows, and ProVerif does not reconstruct that longer trace *)
+}}, {{
+(* A-G2: a switch on Alice's account is one her browser built, for that passkey, pk_R and
+   challenge *)
+m4_ifdef({{KEY_UI}}, {{
+query u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, pk: bitstring, b: bitstring, ch: bitstring;
+   event(ServerPrfUpgraded(u, id, pr, cd, pk)) && event(AliceUi(u)) ==> event(ClientUpgrade(b, u, id, pr, ch)).
+}}, {{
+query u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, b: bitstring, ch: bitstring, au: bitstring, aid: bitstring, apk: bitstring, x: key;
+   event(ServerPrfUpgraded(u, id, pr, cd, sig_pk(kdf(ID1, kpU, x)))) && event(ServerUc(au, aid, apk, x)) && event(AliceCredCreated(au, aid, apk))
+   ==> event(ClientUpgrade(b, u, id, pr, ch)).
+}})
+}})
+
+(* A-G2 for each of Alice's word sets (registration, replaced, upgrade): a switch that stores cd_r
+   under that set's pk_R is one her browser built with that set. The recovery proof covers
+   neither the passkey nor the ciphertexts, so the conclusion leaves out cd_r. Both sides name the
+   same instance of the words: ur2 and urU repeat within one Alice, on one account, so without the
+   shared indices another run's words would satisfy the conclusion. *)
+query u: bitstring, id: bitstring, cd: bitstring, pk: bitstring, v: bitstring, b: bitstring, ch: bitstring, ia: sid;
+   event(ServerPrfUpgraded(u, id, sig_pk(kdf(ID1, kpR, rsec(new ur[!1 = ia], v))), cd, pk))
+   ==> event(ClientUpgrade(b, u, id, sig_pk(kdf(ID1, kpR, rsec(new ur[!1 = ia], v))), ch)).
+query u: bitstring, id: bitstring, cd: bitstring, pk: bitstring, v: bitstring, b: bitstring, ch: bitstring, ia: sid,
+   ik: sid;
+   event(ServerPrfUpgraded(u, id, sig_pk(kdf(ID1, kpR, rsec(new ur2[!1 = ia; !2 = ik], v))), cd, pk))
+   ==> event(ClientUpgrade(b, u, id, sig_pk(kdf(ID1, kpR, rsec(new ur2[!1 = ia; !2 = ik], v))), ch)).
+query u: bitstring, id: bitstring, cd: bitstring, pk: bitstring, v: bitstring, b: bitstring, ch: bitstring, ia: sid,
+   ik: sid;
+   event(ServerPrfUpgraded(u, id, sig_pk(kdf(ID1, kpR, rsec(new urU[!1 = ia; !2 = ik], v))), cd, pk))
+   ==> event(ClientUpgrade(b, u, id, sig_pk(kdf(ID1, kpR, rsec(new urU[!1 = ia; !2 = ik], v))), ch)).
+}})
 }})
 
 m4_ifdef({{REACH_ONLY}}, {{
@@ -1889,6 +2233,16 @@ query user: bitstring, alice: sid, x: key;
 }}, {{
 query user: bitstring, alice: sid; event(ClientRecovered(new aid[!1 = alice], user, new ucA[!1 = alice])).
 }})
+m4_ifdef({{PRFUPGRADE}}, {{
+(* Reachability of the upgrade, and of a recovery in PRF mode with the words whose cd_r the switch
+   stored, each ending with Alice's own u_c. The upgrade also adopts u_c in PRF mode in the same
+   browser, so the recovery's Adopted is the one with that word set's tag. *)
+query user: bitstring, alice: sid, x: key;
+   event(ClientUpgraded(new aid[!1 = alice], user, x)) && event(AliceUc(new aid[!1 = alice], x)).
+query alice: sid, u: bitstring, id: bitstring, r: bitstring, cd: bitstring, pk: bitstring, x: key;
+   event(ServerPrfUpgraded(u, id, sig_pk(kdf(ID1, kpR, rsec(r, u))), cd, pk)) && event(RecoveryWords(new aid[!1 = alice], r, x))
+   && event(Adopted(new aid[!1 = alice], u, x, rctag(x, rsec(r, u)), PRF1)) && event(AliceUc(new aid[!1 = alice], x)).
+}})
 }})
 
 process
@@ -1904,6 +2258,78 @@ m4_ifdef({{SCN_MALICIOUS}}, {{
 m4_ifdef({{NOPRF}}, {{
 (* In no-PRF mode the server holds u_c, so it knows the u_c Alice's browser holds *)
 query a: bitstring, x: key; event(AliceUc(a, x)) && attacker(x).
+m4_ifdef({{PRFUPGRADE}}, {{
+m4_ifdef({{PHASED}}, {{
+(* The PRF upgrade, for an account that switched in phase 0 while the server was honest
+   (ServerPrfUpgraded): the phase-1 dump holds no KMS copy of its u_c. The passkey and words the
+   switch stored are the ones that event contains. Alice's untagged passkey and 24-word set stay
+   in her hands, and the server accepts any credential, so the queries ask about the credentials
+   the switch stored, not about every credential of the account. *)
+m4_ifdef({{REACH_ONLY}}, {{
+(* Reachability: the upgrade from the registering browser and from a phase-0 browser with no pin;
+   then in phase 1, a sign-in on a browser with no pin with the switch's passkey, and a recovery
+   there with the switch's words, both in PRF mode. Each ends with Alice's own u_c. *)
+query u: bitstring, x: key, alice: sid;
+   event(ClientUpgraded(new aid[!1 = alice], u, x)) && event(AliceUc(new aid[!1 = alice], x)).
+query u: bitstring, x: key, alice: sid;
+   event(ClientUpgraded(new bidF0[!1 = alice], u, x)) && event(AliceUc(new aid[!1 = alice], x)).
+query u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, pk: bitstring, x: key, alice: sid;
+   event(ServerPrfUpgraded(u, id, pr, cd, pk)) && event(SignedInCred(new bidF[!1 = alice], u, id, x, PRF1))
+   && event(AliceUc(new aid[!1 = alice], x)).
+query alice: sid, k: sid, u: bitstring, id: bitstring, r: bitstring, cd: bitstring, pk: bitstring, x: key, t: bitstring;
+   event(ServerPrfUpgraded(u, id, sig_pk(kdf(ID1, kpR, rsec(r, u))), cd, pk)) && event(RecoveryWords(new bidR[!1 = alice; !2 = k], r, x))
+   && event(Adopted(new bidR[!1 = alice; !2 = k], u, x, t, PRF1)) && event(AliceUc(new aid[!1 = alice], x)).
+}}, {{
+(* A-G1: the server never learns the u_c of an account that switched *)
+query a: bitstring, u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, x: key;
+   event(ServerPrfUpgraded(u, id, pr, cd, sig_pk(kdf(ID1, kpU, x)))) && event(AliceUc(a, x)) && attacker(x).
+m4_ifdef({{MUT_UPG_KEEPKMS}}, {{}}, {{
+(* A-G1: no browser signs in with the switch's passkey and holds a u_c the server knows, and a
+   browser with no pin never takes that passkey's account as no-PRF *)
+query b: bitstring, u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, pk: bitstring, x: key, m: bitstring;
+   event(ServerPrfUpgraded(u, id, pr, cd, pk)) && event(SignedInCred(b, u, id, x, m)) && attacker(x).
+query u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, pk: bitstring, x: key;
+   event(ServerPrfUpgraded(u, id, pr, cd, pk)) && event(SignedInCred(new bidF, u, id, x, PRF0)).
+
+(* A-G1: the same for a recovery with the switch's words *)
+query b: bitstring, u: bitstring, id: bitstring, r: bitstring, cd: bitstring, pk: bitstring, x: key, t: bitstring, m: bitstring;
+   event(ServerPrfUpgraded(u, id, sig_pk(kdf(ID1, kpR, rsec(r, u))), cd, pk)) && event(RecoveryWords(b, r, x))
+   && event(Adopted(b, u, x, t, m)) && attacker(x).
+query a: sid, k: sid, u: bitstring, id: bitstring, r: bitstring, cd: bitstring, pk: bitstring, x: key, t: bitstring;
+   event(ServerPrfUpgraded(u, id, sig_pk(kdf(ID1, kpR, rsec(r, u))), cd, pk)) && event(RecoveryWords(new bidR[!1 = a; !2 = k], r, x))
+   && event(Adopted(new bidR[!1 = a; !2 = k], u, x, t, PRF0)).
+
+(* A-E1 for the switched account: a credential tagged from its own u_c never lets a browser adopt a
+   u_c the server knows *)
+query b: bitstring, u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, x: key, y: key, v: bitstring, m: bitstring;
+   event(ServerPrfUpgraded(u, id, pr, cd, sig_pk(kdf(ID1, kpU, y)))) && event(Adopted(b, u, x, uctag(y, v), m)) && attacker(x).
+query b: bitstring, u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, x: key, y: key, s: key, m: bitstring;
+   event(ServerPrfUpgraded(u, id, pr, cd, sig_pk(kdf(ID1, kpU, y)))) && event(Adopted(b, u, x, rctag(y, s), m)) && attacker(x).
+
+(* A-S3 for the switched account: the registering browser never adopts a u_c the server knows. It
+   stands for every browser that signed in before the switch: it keeps its no-PRF pin when the
+   upgrade ran in another browser, and holds a PRF pin too when the upgrade ran there. *)
+query u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, pk: bitstring, x: key;
+   event(ServerPrfUpgraded(u, id, pr, cd, pk)) && event(SessionStarted(new aid, u, x)) && attacker(x).
+
+(* The accepted residual: a phase-1 browser with no pin adopts a u_c the server chose through the
+   untagged passkey or 24-word set left from before the switch. A session started that way
+   creates passkeys with handles tagged from that u_c, and by A-T1 a sign-in with one of them
+   adopts it. A query for that second sign-in does not finish trace reconstruction. *)
+query u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, pk: bitstring, x: key, m: bitstring;
+   event(ServerPrfUpgraded(u, id, pr, cd, pk)) && event(Adopted(new bidF, u, x, NOTAG, m)) && attacker(x).
+query u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, pk: bitstring, x: key, m: bitstring;
+   event(ServerPrfUpgraded(u, id, pr, cd, pk)) && event(Adopted(new bidR, u, x, NOTAG, m)) && attacker(x).
+query b: bitstring, u: bitstring, id: bitstring, pr: bitstring, cd: bitstring, pk: bitstring, x: key;
+   event(ServerPrfUpgraded(u, id, pr, cd, pk)) && event(HandleTagged(b, u, x)) && attacker(x).
+}})
+}})
+}}, {{
+(* Reachability of the upgrade with the server dishonest from the start, where its user-id checks
+   meet the attacker's replies *)
+query b: bitstring, u: bitstring, x: key; event(ClientUpgraded(b, u, x)).
+}})
+}})
 }}, {{
 (* A-S2: in PRF mode the server never learns Alice's u_c *)
 query attacker(new ucA).
@@ -2699,6 +3125,23 @@ RESULT event(ServerRegistered(u,ch_15,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_25],v
 RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && attacker(x)) is false.
 RESULT not (event(AliceUc(a,x)) && attacker(x)) is false.
 END *)}})
+m4_ifdef({{VARIANT_login_noprf_prfupgrade_net}}, {{(* EXPECTPV
+RESULT event(ServerLogin(u,id,ch_20,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_6,apk,x)) && event(AliceCredCreated(au,aid_6,apk)) ==> event(UserApproves(u,id,ch_20)) is true.
+RESULT event(ServerCredAdded(u,id,pk,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_6,apk,x)) && event(AliceCredCreated(au,aid_6,apk)) ==> event(AliceCredCreated(u,id,pk)) is true.
+RESULT event(ServerAccept(u,m,p,b,n_3,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_6,apk,x)) && event(AliceCredCreated(au,aid_6,apk)) ==> event(ClientSigned(u,m,p,b,n_3)) is true.
+RESULT event(ServerRegistered(u,ch_20,sig_pk(kdf(ID1,kpU,ucA[!1 = v_50])),pr)) ==> event(RegSigned(u,ch_20,sig_pk(kdf(ID1,kpU,ucA[!1 = v_51])),pr)) is true.
+RESULT event(ServerRegistered(u,ch_20,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_50],v_51))))) ==> event(RegSigned(u,ch_20,pu,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = v_52],v_51))))) is true.
+RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && attacker(x)) is true.
+RESULT not (event(AliceUc(a,x)) && attacker(x)) is true.
+END *)}})
+m4_ifdef({{VARIANT_login_noprf_prfupgrade_reach}}, {{(* EXPECTPV
+RESULT not (event(ServerLogin(user,credId_12,chal_1,pkU_19)) && event(UserApproves(user,credId_12,chal_1))) is false.
+RESULT not (event(ServerAccept(user,method,PATH_API,body,nonce,pkU_19)) && event(ClientSigned(user,method,PATH_API,body,nonce))) is false.
+RESULT not (event(ServerCredAdded(user,credId_12,credPk_11,pkU_19)) && event(ClientSigned(user,POST,PATH_PKVER,(regr(credId_12,credPk_11,authData,clientData),chal_1,cdp_7,bodyUser),nonce))) is false.
+RESULT not (event(ClientSignedIn(aid[!1 = alice],user,x)) && event(AliceUc(aid[!1 = alice],x))) is false.
+RESULT not (event(ClientUpgraded(aid[!1 = alice],user,x)) && event(AliceUc(aid[!1 = alice],x))) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_3,pk)) && event(SignedInCred(aid[!1 = alice],u,id,x,PRF1)) && event(AliceUc(aid[!1 = alice],x))) is false.
+END *)}})
 m4_ifdef({{VARIANT_recovery_noprf_net}}, {{(* EXPECTPV
 RESULT event(ServerRecover3(u,n,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_4,apk,x)) && event(AliceCredCreated(au,aid_4,apk)) ==> event(ClientRecoverIntent(u,n)) is true.
 RESULT event(ServerConfirm(u,ch_10,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_4,apk,x)) && event(AliceCredCreated(au,aid_4,apk)) ==> event(ClientConfirm(u,ch_10)) is true.
@@ -3340,4 +3783,183 @@ RESULT not event(ClientRecovered(bidR[!2 = v_8,!1 = alice],user,ucA[!1 = alice])
 RESULT event(Adopted(b,u,x,uctag(y,v_8),m)) ==> x = y is true.
 RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
 RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_prfupgrade}}, {{(* EXPECTPV
+RESULT not (event(AliceUc(a,x)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,x)))) && event(AliceUc(a,x)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SignedInCred(b,u,id,x,m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SignedInCred(bidF[!2 = v_55,!1 = v_56],u,id,x,PRF0))) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_11,u))),cd_6,pk)) && event(RecoveryWords(b,r_11,x)) && event(Adopted(b,u,x,t,m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_11,u))),cd_6,pk)) && event(RecoveryWords(bidR[!2 = k_27,!1 = a],r_11,x)) && event(Adopted(bidR[!2 = k_27,!1 = a],u,x,t,PRF0))) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,y)))) && event(Adopted(b,u,x,uctag(y,v_55),m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,y)))) && event(Adopted(b,u,x,rctag(y,s),m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SessionStarted(aid[!1 = v_55],u,x)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(Adopted(bidF[!2 = v_55,!1 = v_56],u,x,NOTAG,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(Adopted(bidR[!2 = v_55,!1 = v_56],u,x,NOTAG,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(HandleTagged(b,u,x)) && attacker_p1(x)) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_55),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_prfupgrade_reach}}, {{(* EXPECTPV
+RESULT not (event(AliceUc(a,x)) && attacker_p1(x)) is false.
+RESULT not (event(ClientUpgraded(aid[!1 = alice],u,x)) && event(AliceUc(aid[!1 = alice],x))) is false.
+RESULT not (event(ClientUpgraded(bidF0[!2 = v_55,!1 = alice],u,x)) && event(AliceUc(aid[!1 = alice],x))) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SignedInCred(bidF[!2 = v_55,!1 = alice],u,id,x,PRF1)) && event(AliceUc(aid[!1 = alice],x))) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_11,u))),cd_6,pk)) && event(RecoveryWords(bidR[!2 = k_27,!1 = alice],r_11,x)) && event(Adopted(bidR[!2 = k_27,!1 = alice],u,x,t,PRF1)) && event(AliceUc(aid[!1 = alice],x))) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_55),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_prfupgrade_keeppasskey}}, {{(* EXPECTPV
+RESULT not (event(AliceUc(a,x)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,x)))) && event(AliceUc(a,x)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SignedInCred(b,u,id,x,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SignedInCred(bidF[!2 = v_55,!1 = v_56],u,id,x,PRF0))) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_11,u))),cd_6,pk)) && event(RecoveryWords(b,r_11,x)) && event(Adopted(b,u,x,t,m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_11,u))),cd_6,pk)) && event(RecoveryWords(bidR[!2 = k_27,!1 = a],r_11,x)) && event(Adopted(bidR[!2 = k_27,!1 = a],u,x,t,PRF0))) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,y)))) && event(Adopted(b,u,x,uctag(y,v_55),m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,y)))) && event(Adopted(b,u,x,rctag(y,s),m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SessionStarted(aid[!1 = v_55],u,x)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(Adopted(bidF[!2 = v_55,!1 = v_56],u,x,NOTAG,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(Adopted(bidR[!2 = v_55,!1 = v_56],u,x,NOTAG,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(HandleTagged(b,u,x)) && attacker_p1(x)) cannot be proved.
+RESULT event(Adopted(b,u,x,uctag(y,v_55),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_prfupgrade_keepwords}}, {{(* EXPECTPV
+RESULT not (event(AliceUc(a,x)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,x)))) && event(AliceUc(a,x)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SignedInCred(b,u,id,x,m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SignedInCred(bidF[!2 = v_55,!1 = v_56],u,id,x,PRF0))) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_10,u))),cd_6,pk)) && event(RecoveryWords(b,r_10,x)) && event(Adopted(b,u,x,t,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_10,u))),cd_6,pk)) && event(RecoveryWords(bidR[!2 = k_27,!1 = a],r_10,x)) && event(Adopted(bidR[!2 = k_27,!1 = a],u,x,t,PRF0))) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,y)))) && event(Adopted(b,u,x,uctag(y,v_55),m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,y)))) && event(Adopted(b,u,x,rctag(y,s),m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SessionStarted(aid[!1 = v_55],u,x)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(Adopted(bidF[!2 = v_55,!1 = v_56],u,x,NOTAG,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(Adopted(bidR[!2 = v_55,!1 = v_56],u,x,NOTAG,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(HandleTagged(b,u,x)) && attacker_p1(x)) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_55),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_prfupgrade_keepkms}}, {{(* EXPECTPV
+RESULT not (event(AliceUc(a,x)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,x)))) && event(AliceUc(a,x)) && attacker_p1(x)) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_55),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_prfupgrade_nomodecheck}}, {{(* EXPECTPV
+RESULT not (event(AliceUc(a,x)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,x)))) && event(AliceUc(a,x)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SignedInCred(b,u,id,x,m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SignedInCred(bidF[!2 = v_55,!1 = v_56],u,id,x,PRF0))) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_11,u))),cd_6,pk)) && event(RecoveryWords(b,r_11,x)) && event(Adopted(b,u,x,t,m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_11,u))),cd_6,pk)) && event(RecoveryWords(bidR[!2 = k_27,!1 = a],r_11,x)) && event(Adopted(bidR[!2 = k_27,!1 = a],u,x,t,PRF0))) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,y)))) && event(Adopted(b,u,x,uctag(y,v_55),m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,sig_pk(kdf(ID1,kpU,y)))) && event(Adopted(b,u,x,rctag(y,s),m)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(SessionStarted(aid[!1 = v_55],u,x)) && attacker_p1(x)) is true.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(Adopted(bidF[!2 = v_55,!1 = v_56],u,x,NOTAG,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(Adopted(bidR[!2 = v_55,!1 = v_56],u,x,NOTAG,m)) && attacker_p1(x)) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,pr,cd_6,pk)) && event(HandleTagged(b,u,x)) && attacker_p1(x)) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_55),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_prfupgrade_firstuse}}, {{(* EXPECTPV
+RESULT not (event(AliceUc(a,x)) && attacker(x)) is false.
+RESULT not event(ClientUpgraded(b,u,x)) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_5),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is true.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_malicious_prfupgrade_firstuse_nouicheck}}, {{(* EXPECTPV
+RESULT not (event(AliceUc(a,x)) && attacker(x)) is false.
+RESULT not event(ClientUpgraded(b,u,x)) is false.
+RESULT event(Adopted(b,u,x,uctag(y,v_5),m)) ==> x = y is true.
+RESULT event(SessionUser(expected,actual)) ==> expected = actual is false.
+RESULT event(PasskeyHandle(u,h)) ==> u = h is true.
+END *)}})
+
+m4_ifdef({{VARIANT_recovery_noprf_prfupgrade_net}}, {{(* EXPECTPV
+RESULT event(ServerRecover3(u,n_3,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(ClientRecoverIntent(u,n_3)) is true.
+RESULT event(ServerConfirm(u,ch_15,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(ClientConfirm(u,ch_15)) is true.
+RESULT event(ServerReplaced(u,pk,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(ClientReplace(u,pk)) is true.
+RESULT event(ServerCredAdded(u,id,pk,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(AliceCredCreated(u,id,pk)) is true.
+RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && attacker(x)) is true.
+RESULT not (event(AliceUc(a,x)) && attacker(x)) is true.
+RESULT not attacker(ur[!1 = v_27]) is true.
+RESULT not attacker(ur2[!2 = v_27,!1 = v_28]) is true.
+RESULT not attacker(urU[!2 = v_27,!1 = v_28]) is true.
+RESULT event(ServerPrfUpgraded(u,id,pr,cd,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(ClientUpgrade(b,u,id,pr,ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
+END *)}})
+
+m4_ifdef({{VARIANT_recovery_noprf_prfupgrade_session}}, {{(* EXPECTPV
+RESULT event(ServerRecover3(u,n_3,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(ClientRecoverIntent(u,n_3)) is true.
+RESULT event(ServerConfirm(u,ch_15,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(ClientConfirm(u,ch_15)) is true.
+RESULT event(ServerReplaced(u,pk,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(ClientReplace(u,pk)) is true.
+RESULT event(ServerCredAdded(u,id,pk,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(AliceCredCreated(u,id,pk)) is true.
+RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && attacker(x)) is true.
+RESULT not (event(AliceUc(a,x)) && attacker(x)) is true.
+RESULT not attacker(ur[!1 = v_27]) is true.
+RESULT not attacker(ur2[!2 = v_27,!1 = v_28]) is true.
+RESULT not attacker(urU[!2 = v_27,!1 = v_28]) is true.
+RESULT event(ServerPrfUpgraded(u,id,pr,cd,sig_pk(kdf(ID1,kpU,x)))) && event(ServerUc(au,aid_5,apk,x)) && event(AliceCredCreated(au,aid_5,apk)) ==> event(ClientUpgrade(b,u,id,pr,ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
+END *)}})
+
+m4_ifdef({{VARIANT_recovery_noprf_prfupgrade_reach}}, {{(* EXPECTPV
+RESULT not (event(ServerReplaced(user,recoveryPk,pkU_17)) && event(ClientReplace(user,recoveryPk))) is false.
+RESULT not (event(ServerRecover3(user,nonce,pkU_17)) && event(ClientRecoverIntent(user,nonce))) is false.
+RESULT not (event(ServerConfirm(user,chal_1,pkU_17)) && event(ClientConfirm(user,chal_1))) is false.
+RESULT not (event(ServerRecovered(user,credId_10,pkU_17)) && event(AliceCredCreated(user,credId_10,credPk_9))) is false.
+RESULT not (event(ClientRecovered(aid[!1 = alice],user,x)) && event(AliceUc(aid[!1 = alice],x))) is false.
+RESULT not (event(ClientUpgraded(aid[!1 = alice],user,x)) && event(AliceUc(aid[!1 = alice],x))) is false.
+RESULT not (event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(r_5,u))),cd,pk)) && event(RecoveryWords(aid[!1 = alice],r_5,x)) && event(Adopted(aid[!1 = alice],u,x,rctag(x,rsec(r_5,u)),PRF1)) && event(AliceUc(aid[!1 = alice],x))) is false.
+END *)}})
+
+m4_ifdef({{VARIANT_recovery_noprf_prfupgrade_cookieuc}}, {{(* EXPECTPV
+RESULT event(ServerRecover3(u,n_3,pkU_17)) && event(AliceUi(u)) ==> event(ClientRecoverIntent(u,n_3)) is false.
+RESULT event(ServerConfirm(u,ch_15,pkU_17)) && event(AliceUi(u)) ==> event(ClientConfirm(u,ch_15)) is false.
+RESULT event(ServerReplaced(u,pk,pkU_17)) && event(AliceUi(u)) ==> event(ClientReplace(u,pk)) is false.
+RESULT event(ServerCredAdded(u,id,pk,pkU_17)) && event(AliceUi(u)) ==> event(AliceCredCreated(u,id,pk)) is false.
+RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && attacker(x)) is false.
+RESULT not (event(AliceUc(a,x)) && attacker(x)) is false.
+RESULT not attacker(ur[!1 = v_27]) is true.
+RESULT not attacker(ur2[!2 = v_27,!1 = v_28]) is true.
+RESULT not attacker(urU[!2 = v_27,!1 = v_28]) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
+END *)}})
+
+m4_ifdef({{VARIANT_recovery_noprf_prfupgrade_cookieuc_norecproof}}, {{(* EXPECTPV
+RESULT event(ServerRecover3(u,n_3,pkU_17)) && event(AliceUi(u)) ==> event(ClientRecoverIntent(u,n_3)) is false.
+RESULT event(ServerConfirm(u,ch_15,pkU_17)) && event(AliceUi(u)) ==> event(ClientConfirm(u,ch_15)) is false.
+RESULT event(ServerReplaced(u,pk,pkU_17)) && event(AliceUi(u)) ==> event(ClientReplace(u,pk)) is false.
+RESULT event(ServerCredAdded(u,id,pk,pkU_17)) && event(AliceUi(u)) ==> event(AliceCredCreated(u,id,pk)) is false.
+RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && attacker(x)) is false.
+RESULT not (event(AliceUc(a,x)) && attacker(x)) is false.
+RESULT not attacker(ur[!1 = v_27]) is true.
+RESULT not attacker(ur2[!2 = v_27,!1 = v_28]) is true.
+RESULT not attacker(urU[!2 = v_27,!1 = v_28]) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),ch_15)) is false.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),ch_15)) cannot be proved.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),ch_15)) cannot be proved.
 END *)}})

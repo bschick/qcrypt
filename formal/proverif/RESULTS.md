@@ -517,6 +517,96 @@ Whether A-S3R needs each of the four (either positive lookup, either `[precise]`
 words is not checked. A-P1 does need its positive lookup: with the code's negative form in the
 link recovery on the registering browser, it ends in "cannot be proved".
 
+### No-PRF → PRF upgrade (`PRFUPGRADE`)
+
+`README.md` ("Account modes") describes how the upgrade is modeled: a mode per credential, a
+restriction for the switch's delete of the KMS copy, and what is left out.
+
+The variants:
+- **`login-noprf-prfupgrade-net`:** an honest server and a network attacker. Alice's no-PRF
+  account upgrades while she also signs in, sends requests and adds passkeys.
+- **`recovery-noprf-prfupgrade-net`, `-session`:** an honest server. Alice's no-PRF account
+  upgrades while she also replaces words and recovers, and the attacker controls the network, in
+  `-session` with a leaked session too.
+- **`recovery-noprf-prfupgrade-cookieuc`** (`LEAK_COOKIE_UC KEY_UI`): the attacker also holds
+  Alice's cookie and u_c, but not her words. `-cookieuc-norecproof` (`MUT_UPG_NORECPROOF`) drops
+  the recovery proof from prfupgrade/verify.
+- **`malicious-prfupgrade`** (`EXISTING MAL_RECOVERY NOPRF`): Alice's existing no-PRF account,
+  with an untagged passkey and a 24-word set, upgrades in phase 0 on an honest server, from the
+  registering browser or a browser with no pin. The attacker takes the server over in phase 1,
+  with a copy of the database. Phase-1 browsers sign in and recover with every credential Alice
+  holds: the switch's passkey and words, and her old untagged passkey and 24-word set. The switch
+  deleted those from the server, but not from her authenticator or her paper.
+- **`malicious-prfupgrade-firstuse`** (`FIRSTUSE`): the attacker is the server from the start,
+  so the upgrade itself runs against it.
+
+| ID | Property | Result |
+|---|---|---|
+| A-G1 | After the switch, a server the attacker takes over never learns the account's u_c | **true** in `malicious-prfupgrade` |
+| A-G1 | A sign-in with the switch's passkey never adopts a u_c the server knows, and a browser with no pin never treats the account as no-PRF when it signs in with that passkey | **true** |
+| A-G1 | The same for a recovery with the switch's words | **true** |
+| A-E1 | Every u_c a browser adopts through a credential tagged from Alice's u_c stays secret from the server, by user credential tag and by recovery tag | **true** |
+| A-S3 | The browser that registered never adopts a u_c the server knows | **true** |
+| — | A browser with no pin that uses Alice's old untagged passkey or 24-word set adopts the server's u_c, and a passkey that session creates is tagged from it | attack: the accepted exposure of untagged credentials |
+| A-T1, A-U1, — | As in "Malicious server" | **true** in every upgrade variant, except where a mutation removes the check |
+| A-G2 | A switch on Alice's account is one her browser made | **true** in `recovery-noprf-prfupgrade-net` and `-session` |
+| A-G2 | A switch that stores cd_r under the pk_R of one of Alice's word sets (from registration, from replacing words, or the upgrade's own) is one her browser built with that set | **true** in `-net`, `-session` and `-cookieuc` |
+| A-L1, A-R1, A-Z1, A-K2, A-S1 | As in `login-noprf-net`, with the upgrade interleaved. A-R1 covers the switch's passkey, and A-Z1 the two upgrade requests | **true** in `login-noprf-prfupgrade-net` |
+| A-V1 to A-V3, A-R1, A-S1 | As in `recovery-noprf-net`, with the upgrade interleaved | **true** in `-net` and `-session`; attack in `-cookieuc`, by design |
+| A-S1 | All three of Alice's word sets stay secret | **true** in every `recovery-noprf-prfupgrade` variant |
+
+The A-G1 queries cover the credentials the switch left: the passkey whose credential id the
+switch stored, and the words whose pk_R it stored. That is how they tell the switch's own
+credentials apart from Alice's old ones, which are the accepted exposure.
+
+What the traces show:
+- **u_c before the switch.** In every malicious variant, the phase-1 copy of an account that never
+  switched includes the KMS copy, so the attacker decrypts u_c. This is no-PRF mode, as in
+  `malicious-existing-noprf`.
+- **Old credentials (`malicious-prfupgrade`).** On a browser with no pin in phase 1, a sign-in
+  with Alice's old untagged passkey accepts "no-PRF" with the server's u_c, and so does a
+  recovery with her 24-word set. The recovered session then creates a passkey tagged from that
+  u_c. These are the accepted exposure. The switch's credentials, the registering browser and
+  credentials tagged from her u_c all hold.
+- **`malicious-prfupgrade-firstuse`.** A browser with no pin signs in with the server's u_c and
+  completes the upgrade, so the upgrade runs against a malicious server. A-T1 and A-U1 hold.
+- **`recovery-noprf-prfupgrade-cookieuc`.** As in `login-cookie-uc`, the attacker uses Alice's
+  session to replace her words with its own, recover with them, and bind its own passkey. u_c
+  leaks by design. Her own word sets stay secret, and the per-set A-G2 holds, because the
+  recovery proof needs that set's sk_R. The whole-switch A-G2 is left out of this variant: with
+  the cookie and u_c, the attacker can replace the words with its own and run the upgrade itself.
+
+**Mutations:**
+
+| Variant | Change | Result |
+|---|---|---|
+| `malicious-prfupgrade-keeppasskey` | the switch keeps the session's untagged passkey and stores a cd_p for it, instead of creating a tagged one | A-G1 **attack** through that passkey: on a browser with no pin, a phase-1 sign-in with it accepts "no-PRF" with the server's u_c. Its handle carries no tag, so the browser cannot tell |
+| `malicious-prfupgrade-keepwords` | the switch keeps a word set Alice already has, instead of new words | A-G1 **attack** through the words: kept as the switch's words, the untagged 24-word set recovers on a browser with no pin and accepts "no-PRF" with the server's u_c |
+| `malicious-prfupgrade-keepkms` | the switch keeps the KMS copy of u_c, so the phase-1 copy includes it | A-G1 **attack**: the attacker decrypts the account's u_c |
+| `malicious-prfupgrade-nomodecheck` | the recover/verify check that the reply's mode equals the mode the recovery started in | A-G1 **attack**: with the switch's words, recover3 reports PRF and recover/verify reports no-PRF, and a browser with no pin pins the account as no-PRF |
+| `malicious-prfupgrade-firstuse-nouicheck` | the user-id check on the upgrade reply | A-U1 **attack**: the browser pins the reply's user id as PRF and moves the session to it, still holding the session's u_c |
+| `recovery-noprf-prfupgrade-cookieuc-norecproof` | the recovery proof in prfupgrade/verify | A-G2 **attack** for the registration words: with Alice's cookie and u_c, the attacker gets the CSRF token from `GET session`, calls prfupgrade/options, and sends prfupgrade/verify with its own passkey, cd_p and cd_r. The server stores a cd_r under her pk_R that her words cannot open. For the other two word sets the query ends in "cannot be proved": the same attack needs her to replace her words first, and reconstruction without backtracking does not finish it |
+
+In `malicious-prfupgrade-keeppasskey`, the query on passkeys tagged from server-known u_c ends in
+"cannot be proved", since reconstruction there runs without backtracking. `malicious-prfupgrade`
+shows that trace, and the mutation does not affect it.
+
+**Reachability.** `malicious-prfupgrade-reach` shows:
+- the upgrade from the registering browser and from a browser with no pin, each ending in PRF mode
+  with Alice's own u_c;
+- in phase 1, a sign-in with the switch's passkey and a recovery with the switch's words, each in
+  PRF mode with her own u_c, the recovery with the words' tag.
+
+`recovery-noprf-prfupgrade-reach` shows the recovery steps of `recovery-noprf-reach`, the upgrade,
+and a recovery after the switch in PRF mode with the upgrade's words: Alice's recover3 request is
+sent before the switch and answered after it, with cd_r. This variant runs with backtracking.
+Without it, reconstruction answers recover3 before the switch, in no-PRF mode, and stops.
+
+`login-noprf-prfupgrade-reach` shows the sign-in steps of `login-noprf-reach`, the upgrade, and a
+sign-in with the switch's passkey that gets a PRF reply: the registering browser replaces its
+no-PRF pin with a PRF pin under the same pk_U and adopts Alice's own u_c. This variant also runs
+with backtracking. Without it, that sign-in ends in "cannot be proved".
+
 ### Results that rest on restrictions
 
 Every attack in the account model is reported as a concrete trace ("is false"). The one exception
@@ -529,7 +619,7 @@ secrecy, and in no-PRF mode both are attacks.
 
 A "true" result in a restricted variant holds for runs that respect the real server's uniqueness
 guarantees (`README.md`, "What is modeled"). Most such results also have an unrestricted proof in
-a base variant. Three groups have none, so their results hold only under the restrictions:
+a base variant. Four groups have none, so their results hold only under the restrictions:
 - **Broken TLS:** every `tls` variant is restricted (`login-tls`, `recovery-tls`, the two no-PRF
   `tls` variants, `login-tls-dualmode`, `login-tls-stripped`, and the mutations
   `login-tls-regsigr-nopku` and `login-tls-stripped-nohandletag`). So u_c and
@@ -537,9 +627,22 @@ a base variant. Three groups have none, so their results hold only under the res
 - **Live challenge reads:** every result of the `db-chal` variants.
 - **Replay:** the `log` variants' results, with every accepted request leaked, hold only under
   `STORE`, the stores and authCount binding they test.
+- **A leaked cookie and u_c during the upgrade:** the word secrecy and per-set A-G2 results of
+  `recovery-noprf-prfupgrade-cookieuc`.
 
-Two variants need a restriction for a reason of their own:
+The upgrade's malicious-server variants also carry a restriction that is part of the model rather
+than a uniqueness guarantee: an account that switched is never one whose KMS copy the phase-1
+copy of the database includes. It stands for the switch's delete of that copy, since tables only
+grow (`README.md`, "Account modes"). It is on in every `malicious-prfupgrade` variant except
+`-keepkms`, which removes it and shows the attack it prevents. The restriction is one of the facts
+this model takes from the TLA+ models and the code (`../README.md`), and so are the A-G1 results
+that rest on it.
+
+Some variants need a restriction for a reason of their own:
 - `login-log-noregchal` needs `UNIQUSER`. Without it, a derivation registers Alice's user id
   twice, and the existing-user check never applies.
 - `malicious-existing-nowordstag` needs `RCV`, `STORE` and `UNIQUSER`. Without them, the attack
   query ends in "cannot be proved" or does not finish in 900 s.
+- The upgrade's mutation variants run under the same three, with `NOBT`. A restriction only
+  removes traces, so each attack they find is also one of the unrestricted model. Without them,
+  `malicious-prfupgrade-firstuse-nouicheck` does not finish in 600 s.

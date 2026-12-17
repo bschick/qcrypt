@@ -7,7 +7,7 @@ is the behavior its property names. Witnesses are invariants that are expected t
 their counterexamples show the behavior the proofs are about is reachable. Each variant's
 constants and expected outcomes are in the `VARIANTS` block of its model.
 
-All 79 variants pass. The whole run takes 12 to 25 minutes with two TLC workers on a four-core
+All 90 variants pass. The whole run takes 13 to 27 minutes with two TLC workers on a four-core
 machine, depending on its load, since the properties a variant lists as holding share one TLC run.
 The largest single TLC run reaches 4.4 million distinct states, in
 `write-path-two-signins-recovery`, which takes about 120 s on an idle machine and 190 s on a busier
@@ -461,6 +461,101 @@ witnesses keep the effects visible:
 - A sign-in after confirm's or recover/verify's router read makes that request fail
   (`write-path-recovery`, `write-path-link`). The recovery can be started again.
 
+### No-PRF → PRF upgrade (the `upgrade` variants)
+
+The upgrade's verify request is one handler. Its `verifyCookie` read must find a no-PRF account
+with words. It then reads the passkey version and the passkey list, and makes the switch: one
+transaction that creates the new passkey with its passkey userCredEnc, deletes the listed passkeys,
+and writes `prf`, a userCredEnc under the words as the cookie's read found them, L as the new
+passkey and N + 1. It is conditioned on the cookie's N, on P as read and on the version. A failed
+condition with the version unchanged ends the request, and a moved version retries from the version
+read. The upgrade's own words replacement, the flow's first call, is the replace words handler.
+
+The Users record gains `prf` and E, the key its userCredEnc is under: the words of P on a PRF
+account, KMS on a no-PRF one. In these variants the account starts no-PRF, as a legacy account
+does, and every other variant starts PRF. Add passkey and recover/verify create a passkey without
+a passkey userCredEnc when their read found a no-PRF account. Replace words also stores a
+userCredEnc under the new words when its cookie's read found a PRF account. The upgrade's cookie
+read is a plain `verifyCookie` read, without the consistent read the server makes on that route,
+so no result rests on that read. The ProVerif models rely on I14 and I15 (`../README.md`), so a
+change that affects either needs both models run.
+
+| Variant | Handlers | What it models |
+|---|---|---|
+| `write-path-upgrade-session` | sign-in, logout, add, upgrade, three observers | the switch against the session handlers |
+| `write-path-upgrade-session-stale` | as above | the same with every cookie's reads eventually consistent |
+| `write-path-upgrade-words` | sign-in, replace, delete, upgrade, three observers | the switch against a words replacement and the last passkey's delete |
+| `write-path-upgrade-recovery` | replace, recover3, confirm, recover/verify, upgrade, three observers | the switch against a recovery |
+| `write-path-two-upgrades` | sign-in, add, two upgrades, four observers | two upgrades at once |
+
+All five run with the server-code switches. Sign-in, logout, add, replace and delete together
+with the upgrade pass 7.6 million states without finishing in 22 minutes, so replace and delete
+run in the `-words` variant.
+
+| Property | Holds in | Violated in |
+|---|---|---|
+| I14: on a PRF account, userCredEnc is under the words of P | the five variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-key`, `drop-replace-session-upgrade` |
+| I15: no write turns a PRF account into a no-PRF one | the five variants above | — |
+| I19: every passkey of a PRF account has a passkey userCredEnc | the five variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-version`, `drop-add-session-upgrade` |
+| I5 for the upgrade: the switch commits only while N equals the cookie's | the five variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-session` |
+| RecoveryModeAgrees: recover/verify's read finds the `prf` that recover3's response gave | `write-path-upgrade-recovery` | `drop-recover3-item-upgrade` |
+| NoPrfReplySessionRefused: a sign-in whose response said `prf: false` after a switch committed never starts a session that verifyCookie accepts | `write-path-upgrade-session` | `write-path-upgrade-session-stale` |
+| the existing server-code properties each variant lists | all five | I4 in `write-path-upgrade-session-stale` |
+
+| Variant | Condition removed | Violated without it |
+|---|---|---|
+| `drop-upgrade-session` | the switch's N condition | I5 for the upgrade |
+| `drop-upgrade-version` | the switch's version condition | I19 |
+| `drop-upgrade-key` | the switch's P condition | I14 |
+| `drop-add-session-upgrade` | the N condition of add passkey's Users write | I19 |
+| `drop-replace-session-upgrade` | the replace write's N condition | I14 |
+| `drop-recover3-item-upgrade` | recover3's response taking `prf` from the written item | RecoveryModeAgrees |
+
+**The counterexamples.**
+- **N (`drop-upgrade-session`):** a logout ends the session. The upgrade's stale cookie read still
+  matches the cookie, and the switch commits on the ended session.
+- **Version (`drop-upgrade-version`):** an add passkey request whose read found a no-PRF account
+  creates c1 after the upgrade's passkey query. The switch deletes only the queried c0, which
+  leaves c1 without a passkey userCredEnc on a PRF account.
+- **P (`drop-upgrade-key`):** replace words commits w1 while the account is no-PRF. The upgrade's
+  cookie read is older and finds w0, and the switch stores a userCredEnc under w0 while P is w1.
+- **Add's N (`drop-add-session-upgrade`):** add passkey verifies the old cookie before the switch,
+  so its read finds a no-PRF account and it sends no passkey userCredEnc. It reads the version after
+  the switch and creates c1 on the PRF account. With the condition, the switch's N ends that
+  request.
+- **Replace's N (`drop-replace-session-upgrade`):** replace words verifies the old cookie before the
+  switch, so its read finds a no-PRF account and it sends no recovery ciphertext. It commits after
+  the switch and moves P to w1, leaving userCredEnc under w0. With the condition, the switch's N
+  ends that request.
+- **recover3's response (`drop-recover3-item-upgrade`):** recover3 reads a no-PRF account. The
+  switch commits, with P unchanged, so recover3's write then commits too. Its response says
+  `prf: false` from the read, confirm deletes every passkey, and recover/verify reads a PRF account.
+- **No fresh-read floor (`write-path-upgrade-session-stale`):** the sign-in trace below, followed by
+  a logout whose stale passkey lookup finds the deleted c0 and accepts the sign-in's cookie. It is
+  the same violation as I4 in `write-path-session-stale`, and `FRESH_CONSISTENT` removes both. I14,
+  I15 and I19 hold without it.
+
+**A sign-in across the switch.** A sign-in reads its passkey c0 and a no-PRF account, and patches
+c0's `lastLogin`. The switch deletes c0, and the sign-in's session write lands after it, so its
+response says `prf: false` on a PRF account. Its cookie is for a deleted passkey, which
+verifyCookie refuses (I4), so the session is never usable. The model reads the passkey and the
+account in one step. The server makes two consistent reads, the passkey first. A lookup that finds
+the switch's passkey is therefore followed by a read that finds `prf: true`, so only a passkey the
+switch deletes gets a `prf: false` response. When the switch lands between the two reads, the
+response step fails, since the passkey has no passkey userCredEnc.
+
+**Other orders the witnesses show.**
+- A switch that commits. Its cookie verifies, and replace words with that cookie stores the new
+  words with a userCredEnc under them.
+- A switch refused after a logout or a words replacement, and retried after an add moved the
+  version or after the last passkey's delete removed the user, where the retry ends.
+- A switch between recover3's read and its write. recover3's response takes `prf: true` from the
+  written item, and the recovery completes in PRF mode with its passkey holding a passkey
+  userCredEnc. Once recover3 has written, no cookie matches the record, so no switch lands later in
+  a recovery.
+- A second upgrade whose stale cookie read finds the account no-PRF after the first switch. Its
+  transaction fails on N, which the first switch moved.
+
 ## Registration model (`Registration.tla`)
 
 One account as reg/options leaves it, and two reg/verify requests that answer its one reg
@@ -533,9 +628,10 @@ Each variant has one in-flight instance of each active handler, except two recov
 confirm instances in the two-recoveries variants, two recover/verify instances in all of
 those but `unconditional-two-recoveries`, two link recoveries in `write-path-link` and its
 `drop-*` forms, two sign-ins in the `write-path-two-signins` variants, two replaces in
-`write-path-two-replaces-recovery` and two deletes in the `two-deletes` variants. There are four
-passkey identities and three word sets. A variant with every handler active is not in the block:
-its plain breadth-first search passes one hundred million states, which exceeds the disk a laptop
-gives TLC's state queue. Two requests on the same route racing each other are explored only for
-sign-in, replace words, delete passkey, recover3, confirm, recover/verify and link recovery, and
-for reg/verify in `Registration.tla`, which has one account, one reg challenge and two requests.
+`write-path-two-replaces-recovery`, two deletes in the `two-deletes` variants and two upgrades in
+`write-path-two-upgrades`. There are seven passkey identities and three word sets. A variant with
+every handler active is not in the block: its plain breadth-first search passes one hundred
+million states, which exceeds the disk a laptop gives TLC's state queue. Two requests on the same
+route racing each other are explored only for sign-in, replace words, delete passkey, recover3,
+confirm, recover/verify, link recovery and the PRF upgrade, and for reg/verify in
+`Registration.tla`, which has one account, one reg challenge and two requests.

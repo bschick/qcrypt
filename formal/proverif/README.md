@@ -2,7 +2,8 @@
 
 These are symbolic (Dolev-Yao) models of the protocol in `apps/web/src/assets-src/main.tex`,
 checked with [ProVerif](https://bblanche.gitlabpages.inria.fr/proverif/) 2.05. The models follow
-the **code** wherever it differs from the tex.
+the **code** wherever it differs from the tex. `../README.md` says what these models and the TLA+
+models each check, and lists the facts these take from the TLA+ models.
 
 ## Running
 
@@ -34,7 +35,7 @@ Run it after any change to the protocol code, the tex, or a model.
 |---|---|
 | `lib/qcrypt.pvl` | Primitives shared by every model |
 | `cipher.pv.m4` | The V8 message format: block 0, block N, loops, hint, the V7 decode path, and u_c at rest |
-| `account.pv.m4` | Registration, sign-in, authorized requests, session restore, passkeys, recovery words, recovery and recovery links; honest and malicious server |
+| `account.pv.m4` | Registration, sign-in, authorized requests, session restore, passkeys, recovery words, recovery, recovery links and the no-PRF → PRF upgrade; honest and malicious server |
 | `run.mjs` | Builds each variant with `m4 -P` and checks its results |
 | `traces.mjs` | Lists every trace in the saved output, query by query, for review |
 | `RESULTS.md` | Each variant's results, and what each attack and reachability trace shows |
@@ -47,7 +48,7 @@ flags. The main flag groups are:
 - The rest set options, described where they are used, here or in `RESULTS.md`: `NOPRF`,
   `DUALMODE`, `STRIPLOGIN`, `STORE`, `RCV`, `UNIQUSER`, `NOBT`, `PRECISE`, `KEY_UI`, `REACH_ONLY`,
   `MAL_RECOVERY`, `USE_V7`, `GENERIC_API`, `LOG_NOREGVER`, `EXISTING`, `FIRSTUSE`, `TWOACCOUNTS`,
-  `REAUTH`, `STOLENWORDS`, `NOADDPASSKEY` and `LINK`.
+  `REAUTH`, `STOLENWORDS`, `NOADDPASSKEY`, `LINK` and `PRFUPGRADE`.
 
 The expected results for each variant sit at the end of the template in ProVerif's own
 `EXPECTPV … END` comment format, so each generated `.pv` file is self-checking.
@@ -273,6 +274,14 @@ it Alice's secrets.
   `FIRSTUSE` the attacker is the server from the start. `STOLENWORDS` gives the attacker a
   superseded word set, one the server holds no cd_r for. `NOADDPASSKEY` leaves out adding
   passkeys, so that a forgeable handle tag still terminates.
+- **`PRFUPGRADE`:** the no-PRF → PRF upgrade, on a no-PRF account. Alice's browser saves new
+  words and sends them through replace words, then calls prfupgrade/options, creates a new
+  passkey tagged from the session's u_c, and sends prfupgrade/verify with cd_p, cd_r and a proof
+  under the new words' key. With `SCN_RECOVERY` the server is honest throughout, and the upgrade
+  interleaves with replacing words and with recovery. With `SCN_LOGIN` it interleaves with
+  sign-ins, requests and added passkeys. With `SCN_MALICIOUS EXISTING` Alice
+  upgrades her untagged account in phase 0, and the attacker takes over the server in phase 1.
+  With `FIRSTUSE` the upgrade itself meets the malicious server.
 
 **The browser's checks.** Alice's browser compares the user id in each server reply with the one
 it already holds for that flow. It also checks the u_c it resolves against the user credential
@@ -291,13 +300,60 @@ authenticator has no PRF and the server takes the code's no-PRF branches:
 - sign-in, recover3 and recover/verify return u_c in plaintext;
 - passkeys/verify and recover/verify refuse a cd_p, and replace words refuses a cd_r.
 
-Each variant's server serves one mode, for every account. An account's mode never changes, and
-the server never decrypts a ciphertext a client supplied, so the attacker gains nothing from
-accounts of the other mode. The exception is reg/verify itself: the server picks the mode from
-which fields the request carries (`server.ts:postRegVerify`), so with TLS broken the attacker
-picks Alice's mode. `DUALMODE` gives the `tls-dualmode` and `tls-stripped` variants a server
-that accepts both request shapes, with Alice's PRF registration halting on a no-PRF reply. The
-no-PRF → PRF upgrade is not modeled.
+Each variant's server serves one mode, for every account. Outside `PRFUPGRADE` an account's mode
+never changes, and the server never decrypts a ciphertext a client supplied, so the attacker
+gains nothing from accounts of the other mode. The exception is reg/verify itself: the server
+picks the mode from which fields the request carries (`server.ts:postRegVerify`), so with TLS
+broken the attacker picks Alice's mode. `DUALMODE` gives the `tls-dualmode` and `tls-stripped`
+variants a server that accepts both request shapes, with Alice's PRF registration halting on a
+no-PRF reply.
+
+**The upgrade's modes.** With `PRFUPGRADE` the honest server keeps a mode per credential, not
+per account:
+- A passkey or word set stored without a ciphertext gets the no-PRF reply, with the KMS copy of
+  u_c, and any other gets the PRF reply. An account flag would need a negative table lookup,
+  whose "no entry" branch ProVerif always allows. This gives every reply the code's flag gives
+  only because a credential stored with a ciphertext exists only on a PRF account, and a PRF
+  account stays PRF: TLA+'s I15, with the ciphertext checks below.
+- passkeys/verify, replace words and recover/verify take either form, and the form sets the
+  stored credential's mode. The code takes a ciphertext only on a PRF account and requires it
+  there; taking both only adds runs.
+- The cost: after the switch, the phase-0 server still answers Alice's old passkeys and the
+  upgrade's first word entry in no-PRF mode, with her own u_c, over private TLS. No variant lets
+  the attacker read those replies. A variant where it can, such as broken TLS after the switch or
+  an attacker holding an old passkey, would report attacks the real server prevents, so those are
+  not modeled. The real server prevents them because, by the same I15, it answers no credential in
+  no-PRF mode after the switch.
+
+Browser sessions hold their account mode. A sign-in, a recovery and the upgrade write it, and a
+session restore takes the reply's mode after the pin's mode check
+(`authenticator.service.ts:_updateLoggedInUser`). That mode selects the form of add passkey and
+replace words.
+
+The switch deletes the account's KMS copies of u_c. That the account then holds none rests on TLA+
+for userCredEnc, since the switch is one transaction and I14 and I15 keep userCredEnc under the
+words afterwards, and on the code for userCredEncOld, which only reg/verify writes. Tables only
+grow, so a restriction stands for that delete: an account that switched (`ServerPrfUpgraded`) is
+never one whose KMS copy the phase-1 dump outputs (`KmsDumped`). Accounts that never switch are
+still dumped. Unlike the uniqueness restrictions, this one is on in the proof variants;
+`MUT_UPG_KEEPKMS` removes it. Left out, each because it only adds runs or is checked elsewhere:
+- **D6's re-authentication:** it guards an unattended browser, and `Reauth` models the sign-in
+  itself.
+- **authCount in the challenge binding:** as for confirm, leaving it out only adds attacker runs,
+  and the model then also allows a switch between recover3 and recover/verify.
+- **The switch's deletes of old passkeys, and its N and v conditions:** leaving them out only adds
+  runs. Its P condition is not left out: the switch's single (pk_R, cd_r) insert stands for it,
+  which rests on TLA+'s I14.
+- **The browser's local decrypt check, the probe after a failed verify, the failed and unknown
+  outcomes, and peer tabs:** they affect availability, not these properties.
+- **The upgrade in phase 1:** a no-PRF session from before the switch cannot pass the
+  upgrade's re-authentication. A session that an untagged credential starts holds the server's
+  u_c, so its upgrade adds nothing beyond add passkey and replace words.
+
+Two properties of the upgrade cannot be stated directly. Pins only grow, so "the pin moves from
+no-PRF to PRF" is shown as a PRF pin being written, with the pk_U compare protecting the browser
+either way. "Only untagged leftovers expose the account" is shown as every credential tagged from
+Alice's own u_c staying safe.
 
 **Who the attacker is.** The attacker is a full client of the server, with its own accounts. In
 `SCN_MALICIOUS` it is the server. The browser and the static site that serves its code are
@@ -325,8 +381,9 @@ channel would only multiply clauses.
   channel "received" by several server sessions, or one user id registered twice through the "no
   such user yet" branch of a table lookup, which is always available. Reconstructing a trace from
   such a derivation does not finish in practical time. Under the restrictions the derivations are
-  executable, and traces come back in seconds without backtracking (`NOBT`). `RESULTS.md`, "Results
-  that rest on restrictions", lists the results that hold only under them.
+  executable, and traces come back in seconds without backtracking (`NOBT`). The upgrade's two
+  honest reach variants keep backtracking: their runs after the switch need it. `RESULTS.md`,
+  "Results that rest on restrictions", lists the results that hold only under them.
 - **authCount only where a challenge is bound to it.** The code binds the confirm and recover
   challenges to H(pk_R : authCount : pk_U). The model binds each to a fresh value for the
   authCount that recover3's or recover/confirm's increment produces, and the handler that
@@ -369,7 +426,11 @@ reply does not depend on the words, and without it reconstruction combines two r
 server session, or two sets of words in one recovery, and fails. Marking every action precise
 (`preciseActions`) does not finish in practical time. The recover/verify reply that ends every
 recovery is always `[precise]`, since the browser reads its mode as a boolean and constraining it
-to PRF or no-PRF otherwise breaks reconstruction.
+to PRF or no-PRF otherwise breaks reconstruction. With `PRFUPGRADE`, `PRECISE` also marks a
+recovery's recover3 and recover/confirm replies, without which the recovery that follows the
+upgrade is not reconstructed. With `FIRSTUSE`, the upgrade's lookup of the session it starts from
+is `[precise]`: without it, reconstruction joins an upgrade to the PRF session another upgrade
+started. In the other upgrade variants that mark keeps saturation from finishing in 900 s.
 
 **Choosing Alice's accounts.** Queries identify Alice's accounts as those whose pk_U is derived
 from a u_c she created (`new ucA`). The `KEY_UI` variants identify them instead by the user id
@@ -411,3 +472,10 @@ what each trace shows. The headline properties, for PRF accounts:
 **No-PRF accounts.** The server keeps u_c, so a malicious server knows it by design, and broken
 TLS, a request log that holds the reg/verify body, or a database copy with a KMS key also expose
 it.
+
+**The no-PRF → PRF upgrade:**
+
+| ID | Property | Holds against | Fails against, as expected |
+|---|---|---|---|
+| A-G1 | After the switch, a server the attacker takes over later never learns the account's u_c, and a sign-in or recovery with the switch's passkey or words never adopts a u_c it knows or treats the account as no-PRF | a malicious server after an honest switch | Alice's old untagged passkey and 24-word set on a browser with no pin (the accepted exposure) |
+| A-G2 | A switch on Alice's account is one her browser made, and one that stores cd_r under one of her word sets' pk_R was built by her browser with that set | a network attacker; a leaked session; for the second part, a leaked cookie together with u_c | — |

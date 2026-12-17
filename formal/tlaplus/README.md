@@ -5,7 +5,8 @@ per database operation, checked with [TLC](https://lamport.azurewebsites.net/tla
 the TLA+ model checker. They answer questions the ProVerif models in `../proverif` cannot:
 what happens when two requests interleave at the database, including with eventually
 consistent reads. They have no attacker model and no cryptography; the ProVerif models keep
-those.
+those. `../README.md` says where a property belongs, and lists the properties here that the
+ProVerif models rely on.
 
 ## Running
 
@@ -83,10 +84,10 @@ checks each of them again alone, so every outcome is reported.
   confirm in the two-recoveries variants, two of recover/verify in all of those but
   `unconditional-two-recoveries`, two link recoveries in `write-path-link` and its `drop-*`
   forms, two sign-ins in the `write-path-two-signins` variants, two replaces in
-  `write-path-two-replaces-recovery`, two deletes in the `two-deletes` variants and two adds in the
-  `two-adds` variants, and a fixed set of passkeys and word sets. The guarantee is for every
-  interleaving within those bounds. Two requests on the same route racing each other are explored
-  only for those eight handlers and, in
+  `write-path-two-replaces-recovery`, two deletes in the `two-deletes` variants, two adds in the
+  `two-adds` variants and two PRF upgrades in `write-path-two-upgrades`, and a fixed set of
+  passkeys and word sets. The guarantee is for every interleaving within those bounds. Two
+  requests on the same route racing each other are explored only for those nine handlers and, in
   `Registration.tla`, for reg/verify.
 
 **To add or change a property or variant:**
@@ -131,7 +132,12 @@ each with its own passkey and cookie, model two recoveries finishing, and two si
 each with its own cookie, model two sign-ins at once, two replace instances, each writing its
 own words, model two replaces in one session, two delete instances model two deletes in one
 session, and two add instances, each creating its own passkey, model two adds against the limit.
-`ACTIVE` picks the handlers
+The PRF upgrade's verify request is one handler, with two instances for two upgrades at once. Its
+switch is one transaction, conditioned on the cookie's authCount, on recoveryPubKey as the
+cookie's read found it and on the version, that creates the new passkey, deletes the listed
+passkeys, and sets `prf`, a userCredEnc under the words and the new session. The Users record
+holds `prf` and the key its userCredEnc is under. The account starts no-PRF when the upgrade is
+active and in `LEGACY`, and PRF otherwise. `ACTIVE` picks the handlers
 of a variant, and `LEGACY` starts the account without recovery words, which link recovery
 requires. `LAST_FLAG` has each delete carry `last` from the passkey count when it is sent, and
 under `WRITE_PATH` every attempt compares `last` with its own count and ends with no write when
@@ -260,7 +266,7 @@ headline properties:
 | I2 | At most one cookie matches the Users item's (lastCredentialId, authCount) | every variant that checks it | — |
 | I3 | Once the Users item's pair moves away from a cookie's pair, a consistent check never accepts that cookie again | every session variant | — |
 | I4 | `verifyCookie` never accepts a cookie issued for a passkey that was already deleted, and no session on a passkey a confirm deleted verifies (by construction) | the server code | the `-stale` variants |
-| I5 | A write that a cookie authorized commits only while the Users item holds that cookie's pair | logout, add passkey, replace words and delete passkey in the server code | add passkey and delete passkey in the separate conditional writes (`conditional-session`, `versioned-sweep-conditional-writes`, `conditional-delete-recovery`); each write without its authCount condition |
+| I5 | A write that a cookie authorized commits only while the Users item holds that cookie's pair | logout, add passkey, replace words, delete passkey and the PRF upgrade in the server code | add passkey and delete passkey in the separate conditional writes (`conditional-session`, `versioned-sweep-conditional-writes`, `conditional-delete-recovery`); each write without its authCount condition |
 | I6 | A recovery's writes after its recover3 or link request commit only while no later recover3 or link request has committed | the server code | confirm and recover/verify in `conditional-two-recoveries`; recover/verify in `conditional-two-recoveries-split-verify`; confirm, recover/verify and link recovery each without its authCount condition |
 | I7 | When a recovery completes, no passkey remains that existed, or whose add had passed `verifyCookie`, when its delete-all committed | the server code, `versioned-sweep-create-version`, `conditional-writes-block-signin` | `unconditional-recovery`, `conditional-writes`, `versioned-sweep`, `drop-add-session-recovery`, `drop-sweep-version-verify-count-link` |
 | I8 | Once a replacement of the words commits, no recover3 accepts the replaced words, and no recovery whose recover3 accepted them writes | the server code; recover/verify also in `conditional-writes-block-signin` | recover3 in every variant without `WRITE_PATH`, and in the server code without its recoveryPubKey condition; confirm in `conditional-two-recoveries` and `versioned-sweep-conditional-writes`; recover/verify in the other variants that run recovery, and in the server code without its authCount condition and either its version condition or its passkey count |
@@ -268,6 +274,11 @@ headline properties:
 | I11 | An account never has more passkeys than the limit | the server code | add passkey without its version condition |
 | I12, I17 | authCount and the passkey version only increase; a write that changes lastCredentialId increases authCount | every variant that checks them | — |
 | I13 | Registration gives the account exactly one passkey and stores its values once | the server code, also without any one of its conditions | `Registration.tla` without the challenge's single use and the authCount condition, once the version condition or the passkey count is also removed |
+| I14 | On a PRF account, userCredEnc is under the words of recoveryPubKey | the server code with the PRF upgrade | the upgrade without its recoveryPubKey condition; replace words without its authCount condition |
+| I15 | No write turns a PRF account into a no-PRF one | the server code with the PRF upgrade | — |
 | I18 | Only a verified account has a passkey | the server code | `two-writes` and `two-writes-no-stop` of `Registration.tla` |
+| I19 | Every passkey of a PRF account has a passkey userCredEnc | the server code with the PRF upgrade | the upgrade without its version condition; add passkey without its authCount condition |
+| — | A recovery's recover/verify finds the `prf` that its recover3 response gave | the server code with the PRF upgrade | recover3 answering `prf` from its read instead of its written item |
+| — | A sign-in that answered `prf: false` after an upgrade committed never starts a usable session | the server code with the PRF upgrade | `write-path-upgrade-session-stale`, the same violation as I4's |
 | S-B1, S-B2 | A confirm or recover challenge is consumed only by a request whose Users read found the record unwritten since the challenge was stored | every variant that runs recovery | — |
 | S-B3 | A recovery does not complete once a later recover3 was accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`, `write-path-two-recoveries`; the later recover3's write then ends the completed recovery's session |
