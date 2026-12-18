@@ -74,3 +74,6 @@ serve.log
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Private notes: a link to the separate qcrypt-vibes repository
+/vibes
