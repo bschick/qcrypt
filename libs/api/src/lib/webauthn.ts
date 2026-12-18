@@ -129,11 +129,20 @@ export type AddVerifyRiders = {
    passkeyUserCredEnc?: string;
 };
 
+export type PrfUpgradeVerifyRiders = {
+   challenge: string;
+   passkeyUserCredEnc: string;
+   recoveryUserCredEnc: string;
+   recoveryTimestamp: string;
+   recoverySignature: string;
+};
+
 export type AuthVerifyRequest = AuthenticationFields & AuthVerifyRiders;
 export type RegVerifyRequest = RegistrationFields & RegVerifyRiders;
 export type RecoverVerifyRequest = RegistrationFields & RecoverVerifyRiders;
 export type AddVerifyRequest = RegistrationFields & AddVerifyRiders;
-export type PasskeyVerifyRequest = RegVerifyRequest | RecoverVerifyRequest | AddVerifyRequest;
+export type PrfUpgradeVerifyRequest = RegistrationFields & PrfUpgradeVerifyRiders;
+export type PasskeyVerifyRequest = RegVerifyRequest | RecoverVerifyRequest | AddVerifyRequest | PrfUpgradeVerifyRequest;
 
 export function makeAuthVerifyRequest(source: AuthenticationFields, riders: AuthVerifyRiders): AuthVerifyRequest {
    return {
@@ -176,6 +185,20 @@ export function makeAddVerifyRequest(source: RegistrationFields, riders: AddVeri
    };
 }
 
+export function makePrfUpgradeVerifyRequest(
+   source: RegistrationFields,
+   riders: PrfUpgradeVerifyRiders,
+): PrfUpgradeVerifyRequest {
+   return {
+      ...pickRegistrationFields(source),
+      challenge: riders.challenge,
+      passkeyUserCredEnc: riders.passkeyUserCredEnc,
+      recoveryUserCredEnc: riders.recoveryUserCredEnc,
+      recoveryTimestamp: riders.recoveryTimestamp,
+      recoverySignature: riders.recoverySignature,
+   };
+}
+
 // ----- Responses (server to client) -----
 
 // These match the simplewebauthn options types as of 2026-09-08. They are declared separately
@@ -214,6 +237,10 @@ export type AuthOptionsResponse = {
    userVerification?: UserVerificationRequirement;
    hints?: PublicKeyCredentialRequestOptionsJSON['hints'];
    extensions?: AuthenticationExtensionsClientInputs;
+};
+
+export type PrfUpgradeOptionsResponse = RegOptionsResponse & {
+   recoveryKeyId: string;
 };
 
 function pickDescriptors(

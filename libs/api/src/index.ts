@@ -32,6 +32,8 @@ export {
    verifyRecoveryNonceProof,
    createRecoveryChallengeProof,
    verifyRecoveryChallengeProof,
+   createPrfUpgradeRecoveryProof,
+   verifyPrfUpgradeRecoveryProof,
    recoverySecret,
    recoverySecretUserId,
    RECOVERYID_BYTES,

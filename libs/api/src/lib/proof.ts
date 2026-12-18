@@ -43,6 +43,7 @@ const USERCRED_CHALLENGE_SIG_CONTEXT = 'qcrypt/usercred/register/v1';
 
 export const RECOVERY_KEY_CONTEXT = 'RecovKey';
 export const RECOVERY_REGISTER_SIG_CONTEXT = 'qcrypt/recovery/register/v1';
+export const RECOVERY_PRFUPGRADE_SIG_CONTEXT = 'qcrypt/recovery/prfupgrade/v1';
 
 export type RecoveryOp = 'replace' | 'recover';
 
@@ -242,7 +243,7 @@ export function verifyRecoveryNonceProof(
 }
 
 // Signed message includes userCredPubKey so each of the two keys a registration stores is covered
-// by a proof from the other. It signs the single-use registration challenge in place of a nonce.
+// by a proof from the other. It signs a single-use challenge, from registration or the PRF upgrade.
 function buildRecoveryChallengeMessage(
    userId: string,
    timestampMs: string,
@@ -286,5 +287,38 @@ export function verifyRecoveryChallengeProof(
       buildRecoveryChallengeMessage(userId, timestampMs, challenge, userCredPubKey),
       base64ToBytes(signature),
       RECOVERY_REGISTER_SIG_CONTEXT,
+   );
+}
+
+export function createPrfUpgradeRecoveryProof(
+   recoverySecret: Uint8Array,
+   userId: string,
+   timestampMs: string,
+   challenge: string,
+   userCredPubKey: string,
+): string {
+   const { secKey } = getProofKeyPair(recoverySecret, RECOVERY_KEY_CONTEXT);
+   try {
+      const message = buildRecoveryChallengeMessage(userId, timestampMs, challenge, userCredPubKey);
+      return bytesToBase64(createProof(secKey, message, RECOVERY_PRFUPGRADE_SIG_CONTEXT));
+   } finally {
+      secKey.fill(0);
+   }
+}
+
+export function verifyPrfUpgradeRecoveryProof(
+   pubKey: string,
+   userId: string,
+   timestampMs: string,
+   challenge: string,
+   userCredPubKey: string,
+   signature: string,
+): void {
+   checkProofValues(pubKey, signature, timestampMs);
+   verifyProof(
+      base64ToBytes(pubKey),
+      buildRecoveryChallengeMessage(userId, timestampMs, challenge, userCredPubKey),
+      base64ToBytes(signature),
+      RECOVERY_PRFUPGRADE_SIG_CONTEXT,
    );
 }

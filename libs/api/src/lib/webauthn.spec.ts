@@ -34,6 +34,7 @@ import {
    makeAddVerifyRequest,
    makeAuthOptionsResponse,
    makeAuthVerifyRequest,
+   makePrfUpgradeVerifyRequest,
    makeRecoverVerifyRequest,
    makeRegOptionsResponse,
    makeRegVerifyRequest,
@@ -141,6 +142,17 @@ describe('webauthn request builders', () => {
       const request = makeAddVerifyRequest(providerRegistrationResponse(), {
          challenge: 'chal',
          passkeyUserCredEnc: 'passkey-enc',
+      });
+      expectNoUnwanteds(request, REG_UNWANTED);
+   });
+
+   it('makePrfUpgradeVerifyRequest carries nothing beyond the expected properties', () => {
+      const request = makePrfUpgradeVerifyRequest(providerRegistrationResponse(), {
+         challenge: 'chal',
+         passkeyUserCredEnc: 'passkey-enc',
+         recoveryUserCredEnc: 'recovery-enc',
+         recoveryTimestamp: 'recovery-timestamp',
+         recoverySignature: 'recovery-signature',
       });
       expectNoUnwanteds(request, REG_UNWANTED);
    });

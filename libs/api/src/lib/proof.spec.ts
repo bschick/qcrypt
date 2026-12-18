@@ -19,9 +19,12 @@ import {
    verifyRecoveryNonceProof,
    createRecoveryChallengeProof,
    verifyRecoveryChallengeProof,
+   createPrfUpgradeRecoveryProof,
+   verifyPrfUpgradeRecoveryProof,
    PROOF_SKEW_MS,
    RECOVERY_KEY_CONTEXT,
    RECOVERY_REGISTER_SIG_CONTEXT,
+   RECOVERY_PRFUPGRADE_SIG_CONTEXT,
    RECOVERY_SIG_CONTEXTS,
 } from './proof';
 
@@ -268,7 +271,7 @@ describe('recovery nonce proof', () => {
       );
    });
 
-   it('throw when the same message is signed with the register context', () => {
+   it('throw when the same message is signed with a challenge proof context', () => {
       const secret = recoverySecret(getRandom(RECOVERYID_BYTES), userId);
       const pubKey = getRecoveryPubKey(secret);
       const { secKey } = getProofKeyPair(secret, RECOVERY_KEY_CONTEXT);
@@ -277,11 +280,13 @@ describe('recovery nonce proof', () => {
       const recoverSig = bytesToBase64(createProof(secKey, message, RECOVERY_SIG_CONTEXTS.recover));
       expect(() => verifyRecoveryNonceProof(pubKey, userId, timestamp, nonce, recoverSig, 'recover')).not.toThrow();
 
-      const registerSig = bytesToBase64(createProof(secKey, message, RECOVERY_REGISTER_SIG_CONTEXT));
-      for (const op of ['recover', 'replace'] as const) {
-         expect(() => verifyRecoveryNonceProof(pubKey, userId, timestamp, nonce, registerSig, op)).toThrow(
-            /proof verification failed/,
-         );
+      for (const context of [RECOVERY_REGISTER_SIG_CONTEXT, RECOVERY_PRFUPGRADE_SIG_CONTEXT]) {
+         const challengeSig = bytesToBase64(createProof(secKey, message, context));
+         for (const op of ['recover', 'replace'] as const) {
+            expect(() => verifyRecoveryNonceProof(pubKey, userId, timestamp, nonce, challengeSig, op)).toThrow(
+               /proof verification failed/,
+            );
+         }
       }
    });
 
@@ -571,5 +576,95 @@ describe('recovery challenge proof', () => {
       expect(() => createRecoveryChallengeProof(secret, userId, timestamp, challenge, shortPubKey)).toThrow(
          /invalid userCredPubKey length/,
       );
+   });
+});
+
+describe('PRF upgrade recovery proof', () => {
+   let userId: string;
+   let timestamp: string;
+   let challenge: string;
+   let userCredPubKey: string;
+
+   beforeEach(async () => {
+      await cryptoReady();
+      userId = bytesToBase64(getRandom(cc.USERID_BYTES));
+      timestamp = String(Date.now());
+      challenge = bytesToBase64(getRandom(CHALLENGE_BYTES));
+      userCredPubKey = getUserCredPubKey(getRandom(cc.USERCRED_BYTES));
+   });
+
+   it('sign and verify with derived public key', () => {
+      const secret = recoverySecret(getRandom(RECOVERYID_BYTES), userId);
+      const pubKey = getRecoveryPubKey(secret);
+      const signature = createPrfUpgradeRecoveryProof(secret, userId, timestamp, challenge, userCredPubKey);
+      expect(() =>
+         verifyPrfUpgradeRecoveryProof(pubKey, userId, timestamp, challenge, userCredPubKey, signature),
+      ).not.toThrow();
+   });
+
+   it('throw when a signed field differs', () => {
+      const secret = recoverySecret(getRandom(RECOVERYID_BYTES), userId);
+      const pubKey = getRecoveryPubKey(secret);
+      const signature = createPrfUpgradeRecoveryProof(secret, userId, timestamp, challenge, userCredPubKey);
+      expect(() =>
+         verifyPrfUpgradeRecoveryProof(pubKey, userId, timestamp, challenge, userCredPubKey, signature),
+      ).not.toThrow();
+
+      const otherUserId = bytesToBase64(getRandom(cc.USERID_BYTES));
+      const otherTimestamp = String(Number(timestamp) + 1);
+      const otherChallenge = bytesToBase64(getRandom(CHALLENGE_BYTES));
+      const otherUserCredPubKey = getUserCredPubKey(getRandom(cc.USERCRED_BYTES));
+      expect(() =>
+         verifyPrfUpgradeRecoveryProof(pubKey, otherUserId, timestamp, challenge, userCredPubKey, signature),
+      ).toThrow(/proof verification failed/);
+      expect(() =>
+         verifyPrfUpgradeRecoveryProof(pubKey, userId, otherTimestamp, challenge, userCredPubKey, signature),
+      ).toThrow(/proof verification failed/);
+      expect(() =>
+         verifyPrfUpgradeRecoveryProof(pubKey, userId, timestamp, otherChallenge, userCredPubKey, signature),
+      ).toThrow(/proof verification failed/);
+      expect(() =>
+         verifyPrfUpgradeRecoveryProof(pubKey, userId, timestamp, challenge, otherUserCredPubKey, signature),
+      ).toThrow(/proof verification failed/);
+   });
+
+   it('throw when a registration proof is verified as a PRF upgrade proof, or the reverse', () => {
+      const secret = recoverySecret(getRandom(RECOVERYID_BYTES), userId);
+      const pubKey = getRecoveryPubKey(secret);
+      const registerSig = createRecoveryChallengeProof(secret, userId, timestamp, challenge, userCredPubKey);
+      const upgradeSig = createPrfUpgradeRecoveryProof(secret, userId, timestamp, challenge, userCredPubKey);
+      expect(() =>
+         verifyRecoveryChallengeProof(pubKey, userId, timestamp, challenge, userCredPubKey, registerSig),
+      ).not.toThrow();
+      expect(() =>
+         verifyPrfUpgradeRecoveryProof(pubKey, userId, timestamp, challenge, userCredPubKey, upgradeSig),
+      ).not.toThrow();
+
+      // Both sign identical bytes, so only the context separates them
+      expect(() =>
+         verifyPrfUpgradeRecoveryProof(pubKey, userId, timestamp, challenge, userCredPubKey, registerSig),
+      ).toThrow(/proof verification failed/);
+      expect(() =>
+         verifyRecoveryChallengeProof(pubKey, userId, timestamp, challenge, userCredPubKey, upgradeSig),
+      ).toThrow(/proof verification failed/);
+   });
+
+   it('throw when the same message is signed with the recover or replace context', () => {
+      const secret = recoverySecret(getRandom(RECOVERYID_BYTES), userId);
+      const pubKey = getRecoveryPubKey(secret);
+      const { secKey } = getProofKeyPair(secret, RECOVERY_KEY_CONTEXT);
+      const message = new TextEncoder().encode([userId, timestamp, challenge, userCredPubKey].join('\n'));
+
+      const upgradeSig = bytesToBase64(createProof(secKey, message, RECOVERY_PRFUPGRADE_SIG_CONTEXT));
+      expect(() =>
+         verifyPrfUpgradeRecoveryProof(pubKey, userId, timestamp, challenge, userCredPubKey, upgradeSig),
+      ).not.toThrow();
+
+      for (const context of Object.values(RECOVERY_SIG_CONTEXTS)) {
+         const otherSig = bytesToBase64(createProof(secKey, message, context));
+         expect(() =>
+            verifyPrfUpgradeRecoveryProof(pubKey, userId, timestamp, challenge, userCredPubKey, otherSig),
+         ).toThrow(/proof verification failed/);
+      }
    });
 });
