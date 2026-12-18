@@ -155,7 +155,8 @@ and end with no write at the limit. Six switches select write disciplines:
   an unchanged version in the item it was evaluated against ends the request, and a moved version
   or a missing item sends it back to the version read.
   The recovery handlers are on the same path, and `VERSION_SWEEP` and `VERIFY_TX` do not affect
-  them. Recover3's write is conditioned on recoveryPubKey as its read found it. Confirm and link
+  them. Recover3's write is conditioned on recoveryPubKey and `prf` as its read found them, and
+  either failure ends the request. Confirm and link
   recovery share one delete-all: read the version, query the passkeys, then one transaction that
   deletes the queried passkeys and ends the session, conditioned on the authCount and
   recoveryPubKey of the request's own read (the router's, for confirm) and on the version. Its
@@ -278,7 +279,7 @@ headline properties:
 | I15 | No write turns a PRF account into a no-PRF one | the server code with the PRF upgrade | — |
 | I18 | Only a verified account has a passkey | the server code | `two-writes` and `two-writes-no-stop` of `Registration.tla` |
 | I19 | Every passkey of a PRF account has a passkey userCredEnc | the server code with the PRF upgrade | the upgrade without its version condition; add passkey without its authCount condition |
-| — | A recovery's recover/verify finds the `prf` that its recover3 response gave | the server code with the PRF upgrade | recover3 answering `prf` from its read instead of its written item |
+| — | A recovery's recover/verify finds the `prf` that its recover3 response gave | the server code with the PRF upgrade | recover3's write without its `prf` condition (`drop-recover3-prf-upgrade`) |
 | — | A sign-in that answered `prf: false` after an upgrade committed never starts a usable session | the server code with the PRF upgrade | `write-path-upgrade-session-stale` and `write-path-upgrade-words-stale`, the same violation as I4's |
 | S-B1, S-B2 | A confirm or recover challenge is consumed only by a request whose Users read found the record unwritten since the challenge was stored | every variant that runs recovery | — |
 | S-B3 | A recovery does not complete once a later recover3 was accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`, `write-path-two-recoveries`; the later recover3's write then ends the completed recovery's session |

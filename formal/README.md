@@ -55,5 +55,5 @@ other.
 
 | Behavior | ProVerif | TLA+ |
 |---|---|---|
-| A recovery's replies agree on the account mode | the browser's mode check stops a recovery that a lying server answers inconsistently (`malicious-prfupgrade-nomodecheck`) | an honest server's replies agree, even with a switch inside the recovery (RecoveryModeAgrees), so the check never stops an honest recovery |
+| A recovery's replies agree on the account mode | the browser's mode check stops a recovery that a lying server answers inconsistently (`malicious-prfupgrade-nomodecheck`) | an honest server's replies agree, even with a switch inside the recovery, through recover3's `prf` condition (RecoveryModeAgrees, `drop-recover3-prf-upgrade`), so the check never stops an honest recovery |
 | The switch's deletes of old passkeys, and its authCount and version conditions | left out: old credentials stay usable, which only adds attacker runs | I5 for the upgrade, and I19 |

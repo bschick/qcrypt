@@ -42,7 +42,8 @@
                           one passkey, and otherwise together with a Users write. dp2 is a second
                           delete request in the same session
     r3a  recover3         consistent read, proof against P; write L = none, N + 1; store confirm
-    r3b                   challenge bound to (P as read, N after the write)
+    r3b                   challenge bound to (P as read, N after the write). Under WRITE_PATH a
+                          write that fails on P or prf ends the request
     cfa  confirm          the router's consistent read; consume the confirm challenge against (P, N)
     cfb                   as read; query the passkeys; delete the queried ones; write L = none, N + 1;
                           store recover challenge bound to (P as read, N after the write)
@@ -99,8 +100,9 @@
   item to exist. When an add's or a delete's Users condition fails, the Users item it was evaluated
   against decides: an unchanged version means N moved and the request ends, while a moved version or
   a missing item sends it back to the version read.
-  WRITE_PATH also puts the recovery handlers on that path. Recover3's write is conditioned on P as
-  its read found it (_recoveryKeyUnchanged), and a failed condition ends the request. Confirm and
+  WRITE_PATH also puts the recovery handlers on that path. Recover3's write is conditioned on P and
+  prf as its read found them (_recoveryKeyUnchanged, _prfUnchanged), and either failure ends the
+  request, so the response's prf is the read the committed write was conditioned on. Confirm and
   link recovery share one delete-all: read the version, query the passkeys, then one transaction
   that deletes the queried passkeys and writes L = none, N + 1, bumping the version. It is
   conditioned on N and P as the request's own read found them, the router's for confirm, and on the
@@ -142,8 +144,8 @@
   its version read, verify_count its passkey count; verify_lempty, verify_session and verify_version
   are the L, N and version conditions of its transaction. Under WRITE_PATH recover/verify has no
   verify_read_session or verify_lempty. upgrade_session, upgrade_key and upgrade_version are the N,
-  P and version conditions of the PRF upgrade's transaction. recover3_item has recover3's response
-  take prf from its read instead of from the item its write returns.
+  P and version conditions of the PRF upgrade's transaction. recover3_prf is recover3's prf
+  condition.
   The Users record also holds prf and E, the key its userCredEnc is under: the word set of P on a PRF
   account, KMS on a no-PRF one. The account starts no-PRF in a variant that runs the PRF upgrade and
   on a legacy account, and PRF otherwise. A passkey that add passkey or recover/verify creates on a read that found a no-PRF
@@ -165,7 +167,7 @@ ASSUME DROP \subseteq {"logout_session", "replace_session", "delete_session", "a
                        "delete_other_session", "delete_other_version", "delete_other_exists", "delete_flag",
                        "sweep_session", "sweep_version", "sweep_key", "recover3_key", "verify_read_session",
                        "verify_count", "verify_lempty", "verify_session", "verify_version", "upgrade_session",
-                       "upgrade_key", "upgrade_version", "recover3_item"}
+                       "upgrade_key", "upgrade_version", "recover3_prf"}
 
 NONE == "none"
 Holders == {"a", "s", "t", "r", "q", "u", "w"}
@@ -576,25 +578,26 @@ R1: await self \in ACTIVE /\ userExists /\ users.P # NONE;
     recWords[self] := users.P;
     accepted := Append(accepted, self);
     violations := violations \cup (IF users.P \in replacedWords THEN {"I8_recover3"} ELSE {});
-\* The session-clearing patch, conditioned on the Users item existing and, under WRITE_PATH, on P as R1
-\* read it. A failed P condition ends the request
+\* The session-clearing patch, conditioned on the Users item existing and, under WRITE_PATH, on P and
+\* prf as R1 read them. A failed write is classified from the item it was evaluated against: an
+\* unchanged prf means P failed (401), and a moved prf means a switch landed (409). Either ends the
+\* request. The response's prf is the read this write was conditioned on
 R2: await userExists;
-    if (WRITE_PATH /\ ~Checked("recover3_key", users.P = pRead)) {
-       seen := seen \cup {"recover3_refused"};
+    if (WRITE_PATH /\ ~(Checked("recover3_key", users.P = pRead) /\ Checked("recover3_prf", users.prf = prfRead3))) {
+       seen := seen \cup (IF users.prf = prfRead3 THEN {"recover3_refused"} ELSE {"recover3_prf_refused"});
        goto Done;
     } else {
        violations := violations \cup (IF recWords[self] \in replacedWords THEN {"I8_recover3"} ELSE {});
        with (newRec = [users EXCEPT !.L = NONE, !.N = users.N + 1]) {
           users := newRec; hist := Append(hist, newRec); nAfter3 := newRec.N;
-          \* The response's prf and userCredEnc come from the item the write returns, or under DROP
-          \* recover3_item from R1's read. A PRF upgrade's switch may have committed between the two
-          rec3Prf[self] := IF "recover3_item" \in DROP THEN prfRead3 ELSE newRec.prf;
+          rec3Prf[self] := prfRead3;
           seen := seen \cup (IF prfRead3 # newRec.prf THEN {"switch_inside_recover3"} ELSE {});
        };
        rec3Done := Append(rec3Done, self);
        recovering := TRUE;
     };
 R3: chals := chals \cup {[purpose |-> "confirm", rec3 |-> self, P |-> pRead, N |-> nAfter3, len |-> Len(hist)]};
+    goto Done;
 }
 
 process (Confirm \in ConfirmIds)
@@ -993,6 +996,7 @@ NoWordsReplacedAfterUpgrade == "words_replaced_after_upgrade" \notin seen
 NoUpgradeTokenVerified == "verified_u" \notin seen
 NoNoPrfReplyAfterSwitch == "signin_noprf_reply_after_switch" \notin seen
 NoSwitchInsideRecover3 == "switch_inside_recover3" \notin seen
+NoRecover3PrfRefused == "recover3_prf_refused" \notin seen
 NoRecoveryAfterUpgrade == "recovery_done_after_upgrade" \notin seen
 NoUpgradeAfterOtherDelete == ~({"passkey_deleted_kept", "upgrade_retried", "upgrade_done"} \subseteq seen)
 NoUpgradeRefusedAfterOwnDelete == ~({"passkey_deleted_session_ended", "upgrade_refused"} \subseteq seen)
@@ -1068,8 +1072,8 @@ write-path-upgrade-session-stale ACTIVE={"si","lo","ap","up","obs_a","obs_s","ob
 write-path-upgrade-words ACTIVE={"si","rw","dp","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds NoUpgradeDone:violated NoUpgradeRetry:violated NoUpgradeRefused:violated NoUserDelete:violated NoWordsReplacedAfterUpgrade:violated
 write-path-upgrade-words-stale ACTIVE={"si","rw","dp","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I5_ReplaceWords:holds Inv_I5_DeletePasskey:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds Inv_I4_NoSessionOnDeletedPasskey:violated Inv_NoPrfReplySessionRefused:violated NoUpgradeDone:violated NoUpgradeRefused:violated NoWordsReplacedAfterUpgrade:violated
 write-path-upgrade-delete ACTIVE={"si","ap","dp","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_DeletePasskey:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Inv_NoPrfReplySessionRefused:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds NoUpgradeDone:violated NoUpgradeRetry:violated NoUpgradeRefused:violated NoUpgradeAfterOtherDelete:violated NoUpgradeRefusedAfterOwnDelete:violated
-write-path-upgrade-recovery ACTIVE={"rw","r3a","cfa","rva","up","obs_a","obs_r","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Inv_RecoveryModeAgrees:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds NoUpgradeDone:violated NoUpgradeRefused:violated NoSwitchInsideRecover3:violated NoRecoveryDone:violated NoRecoveryAfterUpgrade:violated
-drop-recover3-item-upgrade ACTIVE={"rw","r3a","cfa","rva","up","obs_a","obs_r","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"recover3_item"} Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Inv_RecoveryModeAgrees:violated
+write-path-upgrade-recovery ACTIVE={"rw","r3a","cfa","rva","up","obs_a","obs_r","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I2_OneSession:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_ConfirmBinding:holds Inv_RecoverBinding:holds Inv_I7_RecoveryEvicts:holds Inv_I7x_DeleteAllEvicts:holds Inv_I8_Recover3:holds Inv_I8_Confirm:holds Inv_I8_RecoverVerify:holds Inv_I5_ReplaceWords:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Inv_RecoveryModeAgrees:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds NoUpgradeDone:violated NoUpgradeRefused:violated NoSwitchInsideRecover3:holds NoRecover3PrfRefused:violated NoRecoveryDone:violated NoRecoveryAfterUpgrade:violated
+drop-recover3-prf-upgrade ACTIVE={"rw","r3a","cfa","rva","up","obs_a","obs_r","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"recover3_prf"} Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Inv_RecoveryModeAgrees:violated NoSwitchInsideRecover3:violated
 write-path-two-upgrades ACTIVE={"si","ap","up","up2","obs_a","obs_s","obs_u","obs_w"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE Inv_I1_NoOrphanPasskey:holds Inv_I2_OneSession:holds Inv_I3_EndedSessionStaysEnded:holds Inv_I4_NoSessionOnDeletedPasskey:holds Inv_I5_AddPasskey:holds Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds Act_I12_CountersOnlyIncrease:holds Act_I15_PrfOnlyToPrf:holds Act_I17_LChangesWithN:holds NoUpgradeDone:violated NoUpgradeRefused:violated NoUpgradeRefusedAfterSwitch:violated
 drop-upgrade-session ACTIVE={"si","lo","ap","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"upgrade_session"} Inv_I5_Upgrade:violated Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:holds
 drop-upgrade-version ACTIVE={"si","lo","ap","up","obs_a","obs_s","obs_u"} WRITE_PATH=TRUE VERSION_SWEEP=TRUE VERIFY_TX=TRUE STALE_LOOKUP=TRUE FRESH_CONSISTENT=TRUE DROP={"upgrade_version"} Inv_I5_Upgrade:holds Inv_I14_RecoveryKeyPaired:holds Inv_I19_PasskeysHoldUserCred:violated

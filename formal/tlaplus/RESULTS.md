@@ -501,7 +501,7 @@ so every delete is the last passkey's; `-delete` adds a passkey first.
 | I15: no write turns a PRF account into a no-PRF one | the seven variants above | — |
 | I19: every passkey of a PRF account has a passkey userCredEnc | the seven variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-version`, `drop-add-session-upgrade` |
 | I5 for the upgrade: the switch commits only while N equals the cookie's | the seven variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-session` |
-| RecoveryModeAgrees: recover/verify's read finds the `prf` that recover3's response gave | `write-path-upgrade-recovery` | `drop-recover3-item-upgrade` |
+| RecoveryModeAgrees: recover/verify's read finds the `prf` that recover3's response gave | `write-path-upgrade-recovery` | `drop-recover3-prf-upgrade` |
 | NoPrfReplySessionRefused: a sign-in whose response said `prf: false` after a switch committed never starts a session that verifyCookie accepts | `write-path-upgrade-session`, `write-path-upgrade-delete` | `write-path-upgrade-session-stale`, `write-path-upgrade-words-stale` |
 | the existing server-code properties each variant lists | all seven | I4 in both `-stale` variants |
 
@@ -512,7 +512,7 @@ so every delete is the last passkey's; `-delete` adds a passkey first.
 | `drop-upgrade-key` | the switch's P condition | I14 |
 | `drop-add-session-upgrade` | the N condition of add passkey's Users write | I19 |
 | `drop-replace-session-upgrade` | the replace write's N condition | I14 |
-| `drop-recover3-item-upgrade` | recover3's response taking `prf` from the written item | RecoveryModeAgrees |
+| `drop-recover3-prf-upgrade` | the `prf` condition of recover3's write | RecoveryModeAgrees |
 
 **The counterexamples.**
 - **N (`drop-upgrade-session`):** a sign-in moves N, which ends the session. The upgrade's stale
@@ -530,9 +530,10 @@ so every delete is the last passkey's; `-delete` adds a passkey first.
   switch, so its read finds a no-PRF account and it sends no recovery ciphertext. It commits after
   the switch and moves P to w1, leaving userCredEnc under w0. With the condition, the switch's N
   ends that request.
-- **recover3's response (`drop-recover3-item-upgrade`):** recover3 reads a no-PRF account. The
-  switch commits, with P unchanged, so recover3's write then commits too. Its response says
-  `prf: false` from the read, confirm deletes every passkey, and recover/verify reads a PRF account.
+- **recover3's `prf` (`drop-recover3-prf-upgrade`):** recover3 reads a no-PRF account. The
+  switch commits, with P unchanged, so recover3's write, conditioned on P alone, commits too. Its
+  response says `prf: false` from the read, confirm deletes every passkey, and recover/verify reads
+  a PRF account.
 - **No fresh-read floor (`write-path-upgrade-session-stale`, `write-path-upgrade-words-stale`):**
   the sign-in trace below, followed by a logout or a words replacement whose stale passkey lookup
   finds the deleted c0 and accepts the sign-in's cookie. It is the same violation as I4 in
@@ -555,10 +556,11 @@ response step fails, since the passkey has no passkey userCredEnc.
   version or after the last passkey's delete removed the user, where the retry ends.
 - In `-delete`, a switch retried after the delete of another passkey moved the version, which then
   commits, and a switch refused on N after the delete of the session's passkey ended the session.
-- A switch between recover3's read and its write. recover3's response takes `prf: true` from the
-  written item, and the recovery completes in PRF mode with its passkey holding a passkey
-  userCredEnc. Once recover3 has written, no cookie matches the record, so no switch lands later in
-  a recovery.
+- A switch between recover3's read and its write. recover3's write fails on `prf`, which ends the
+  request and leaves the switch's session in place (`NoRecover3PrfRefused`). No recover3 write
+  commits across a switch (`NoSwitchInsideRecover3` holds). A recover3 that reads after the switch
+  recovers in PRF mode, with its passkey holding a passkey userCredEnc. Once recover3 has written,
+  no cookie matches the record, so no switch lands later in a recovery.
 - A second upgrade whose stale cookie read finds the account no-PRF after the first switch. Its
   transaction fails on N, which the first switch moved.
 
