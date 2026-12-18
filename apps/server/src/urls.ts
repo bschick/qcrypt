@@ -37,9 +37,9 @@ type ChallengeHandler = (httpDetails: HttpDetails, unverifiedUser: UnverifiedUse
 type OpenHandler = (httpDetails: HttpDetails) => Promise<Response>;
 
 // authorize means the route needs a session cookie and CSRF token. proof is the userCred proof
-// form the route takes.
+// form the route takes. consistentRead reads the cookie's user and session passkey consistently.
 type Route =
-   | { authorize: true; proof: 'nonce' | 'challenge'; handler: AuthorizedHandler }
+   | { authorize: true; proof: 'nonce' | 'challenge'; consistentRead?: boolean; handler: AuthorizedHandler }
    | { authorize: false; proof: 'challenge'; handler: ChallengeHandler }
    | { authorize: false; proof: 'none'; handler: OpenHandler };
 
@@ -101,6 +101,12 @@ export const Patterns = {
    }),
    recoverVerify: new URLPattern({
       pathname: '/v:ver/recover/verify',
+   }),
+   prfUpgradeOptions: new URLPattern({
+      pathname: '/v:ver/prfupgrade/options',
+   }),
+   prfUpgradeVerify: new URLPattern({
+      pathname: '/v:ver/prfupgrade/verify',
    }),
    session: new URLPattern({
       pathname: `/v:ver/session`,

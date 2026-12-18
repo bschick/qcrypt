@@ -50,7 +50,7 @@ const CONFIRM_PATH = '/v1/recover/confirm';
 
 // Body for recover3/key. A PRF account keeps userCred encrypted under the recovery secret, so a
 // key change must re-encrypt and send it under the new secret; no-PRF sends only the public key.
-async function recoveryKeyBody(
+export async function recoveryKeyBody(
    user: TestUser,
    secret: Uint8Array,
    opts: { proofSecret?: Uint8Array } = {},
@@ -80,7 +80,7 @@ type RecoverySession = {
 
 // Signs the recover3 proof over a caller-chosen timestamp and nonce. opts let tests forge a
 // stale timestamp or reuse a nonce without reaching into the proof internals.
-function recover3Body(
+export function recover3Body(
    user: TestUser,
    opts: { secret?: Uint8Array; timestamp?: string; nonce?: string } = {},
 ): api.Recover3Request {
@@ -271,7 +271,7 @@ async function startRecovery3(
 
 // Drives the whole two-phase recovery and returns the resulting session; unless keepSession is
 // set the new passkey is deleted before returning.
-async function recoverAccount3(user: TestUser, opts: { keepSession?: boolean } = {}): Promise<RecoverySession> {
+export async function recoverAccount3(user: TestUser, opts: { keepSession?: boolean } = {}): Promise<RecoverySession> {
    const { startRes, recoveredUserCred } = await startRecovery3(user);
    const session = await finishRecovery3(user, startRes, recoveredUserCred);
 

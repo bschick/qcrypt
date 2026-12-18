@@ -448,13 +448,18 @@ export type TestUser = NoPrfTestUser | PrfTestUser;
 // Registers a fresh account the way the current client does, and returns what later requests need:
 // the session, the userCred that signs proofs, and the recovery secret. userCred is created here in
 // both modes. A PRF account sends only ciphertexts of it, and a no-PRF account sends it in plaintext.
-export async function registerTestUser(prf: boolean = false, label?: string): Promise<TestUser> {
+export async function registerTestUser(
+   prf: boolean = false,
+   label?: string,
+   { latentPrf = false, handle = bareUserId } = {},
+): Promise<TestUser> {
    await cryptoReady();
 
    const userName = testUserName(label);
    const { userId, body, headers, emulator, userCred, recoverySecret, recoveryId, prfOutput } = await buildRegBody(
       userName,
       prf,
+      { latentPrf, handle },
    );
 
    const verifyRes = await postJson('/v1/reg/verify', body, headers, '');
@@ -566,13 +571,20 @@ export function postPasskeyVerify(
    return postJson(path, body, { 'x-csrf-token': csrf, ...headers }, cookie);
 }
 
+// Builds a passkey user handle from the account's user id and userCred
+export type HandleMaker = (userId: string, userCred: Uint8Array) => string;
+
+const bareUserId: HandleMaker = (userId) => userId;
+
 // Prepares a registration up to, but not including, reg/verify. reg/options has already run, so the
 // challenge is live and bound to userCred's public key. Any change to the returned body invalidates
 // the proof in the returned headers. A PRF registration sends only ciphertexts of userCred, and a
 // no-PRF registration sends it in plaintext.
+// With latentPrf, a no-PRF registration's passkey still has PRF output, which the registration ignores.
 export async function buildRegBody(
    userName: string,
    prf: boolean,
+   { latentPrf = false, handle = bareUserId } = {},
 ): Promise<{
    userId: string;
    body: api.RegVerifyRequest;
@@ -593,15 +605,15 @@ export async function buildRegBody(
 
    const userId: string = regOpts.data.user.id;
    const challenge: string = regOpts.data.challenge;
-   const emulator = getWebAuthnEmulator(false, prf ? 'hmac-secret-mc' : 'none');
+   const emulator = getWebAuthnEmulator(false, prf || latentPrf ? 'hmac-secret-mc' : 'none');
    const { attestation, prfOutput } = createCredential(
       emulator,
       {
          ...regOpts.data,
-         user: { ...regOpts.data.user, id: userId },
+         user: { ...regOpts.data.user, id: handle(userId, userCred) },
          challenge,
       },
-      prf,
+      prf || latentPrf,
    );
    const recoveryId = getRandom(api.RECOVERYID_BYTES);
    const secret = api.recoverySecret(recoveryId, userId);

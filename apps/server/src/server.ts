@@ -82,6 +82,8 @@ import {
    consumeChallenge,
    storeChallenge,
    type Challenge,
+   type AuthPurpose,
+   type BoundPurpose,
    dummyCredCount,
 } from './utils';
 
@@ -129,6 +131,7 @@ enum EventNames {
    PutRecover3Key = 'PutRecover3Key',
    Recover = 'Recover',
    GetRecovery = 'GetRecovery',
+   PrfUpgrade = 'PrfUpgrade',
 }
 
 export const kmsClient = new KMSClient({ region: 'us-east-1' });
@@ -268,6 +271,10 @@ function _recoveryKeyUnchanged(user: UnverifiedUserItem): UsersWhere {
    };
 }
 
+function _prfUnchanged(user: UnverifiedUserItem): UsersWhere {
+   return (attr, op) => op.eq(attr.prf, user.prf);
+}
+
 // Every write of lastCredentialId must use _startSessionUpdate or _endSessionUpdate
 function _startSessionUpdate(credentialId: string): UsersUpdate {
    if (credentialId === '') {
@@ -334,9 +341,7 @@ async function _getPasskeysState(userId: string): Promise<{ passkeySetVersion: n
 
 function buildChallenge(
    challenge: string,
-   spec:
-      | { purpose: 'auth'; userId: string }
-      | { purpose: 'reg' | 'add' | 'recover' | 'confirm'; user: UnverifiedUserItem },
+   spec: { purpose: AuthPurpose; userId: string } | { purpose: BoundPurpose; user: UnverifiedUserItem },
 ): Challenge {
    if (!validB64(challenge) || base64UrlDecode(challenge)?.byteLength !== cc.CHALLENGE_BYTES) {
       throw new ParamError('challenge not valid');
@@ -577,7 +582,6 @@ async function postRegVerify(httpDetails: HttpDetails, unverifiedUser: Unverifie
       }
    }
 
-   // Proves the registering client holds the secret used to derive recoveryPubKey
    api.verifyRecoveryChallengeProof(
       recoveryPubKey,
       unverifiedUser.userId,
@@ -705,6 +709,44 @@ async function postRecoverVerify(httpDetails: HttpDetails, unverifiedUser: Unver
 
    // Let this happen async
    recordEvent(EventNames.RegVerify, verifiedUser.userId, auth.credentialId);
+   return {
+      content: responseContent,
+      startSession: verifiedUser,
+   };
+}
+
+async function postPrfUpgradeVerify(httpDetails: HttpDetails, verifiedUser: VerifiedUserItem): Promise<Response> {
+   const upgradeRequest = httpDetails.body as api.PrfUpgradeVerifyRequest;
+
+   if (verifiedUser.prf || !verifiedUser.recoveryPubKey) {
+      throw new ParamError(`user account ${verifiedUser.userId} cannot upgrade to PRF`);
+   }
+   if (!validUserCredEnc(upgradeRequest.passkeyUserCredEnc) || !validUserCredEnc(upgradeRequest.recoveryUserCredEnc)) {
+      throw new ParamError('invalid user credential data');
+   }
+
+   api.verifyPrfUpgradeRecoveryProof(
+      verifiedUser.recoveryPubKey,
+      verifiedUser.userId,
+      upgradeRequest.recoveryTimestamp,
+      upgradeRequest.challenge,
+      verifiedUser.userCredPubKey,
+      upgradeRequest.recoverySignature,
+   );
+
+   const auth = await _verifyRegResponse(
+      httpDetails,
+      verifiedUser,
+      buildChallenge(upgradeRequest.challenge, { purpose: 'prfupgrade', user: verifiedUser }),
+   );
+   await _switchToPrf(verifiedUser, auth, upgradeRequest.recoveryUserCredEnc);
+
+   // force consistent read to capture the switch
+   const authenticators = await loadAuthenticators(verifiedUser, true);
+   const responseContent = await makeLoginUserInfoResponse(verifiedUser, null, authenticators);
+
+   // Let this happen async
+   recordEvent(EventNames.PrfUpgrade, verifiedUser.userId, auth.credentialId);
    return {
       content: responseContent,
       startSession: verifiedUser,
@@ -1036,6 +1078,28 @@ async function getPasskeyOptions(httpDetails: HttpDetails, verifiedUser: Verifie
    );
 }
 
+async function getPrfUpgradeOptions(httpDetails: HttpDetails, verifiedUser: VerifiedUserItem): Promise<Response> {
+   const { rpID } = httpDetails;
+
+   if (verifiedUser.prf || !verifiedUser.recoveryPubKey) {
+      throw new ParamError(`user account ${verifiedUser.userId} cannot upgrade to PRF`);
+   }
+
+   // The switch deletes every existing passkey, so none count against the limit or block the create
+   const regResponse = await registrationOptions(
+      rpID,
+      verifiedUser,
+      (challenge) => buildChallenge(challenge, { purpose: 'prfupgrade', user: verifiedUser }),
+      false,
+   );
+
+   const content: api.PrfUpgradeOptionsResponse = {
+      ...(regResponse.content as api.RegOptionsResponse),
+      recoveryKeyId: api.getRecoveryKeyId(verifiedUser.recoveryPubKey),
+   };
+   return { content };
+}
+
 async function postRegOptions(httpDetails: HttpDetails): Promise<Response> {
    const { rpID } = httpDetails;
    const regOptionsRequest = httpDetails.body as api.RegOptionsRequest;
@@ -1118,34 +1182,37 @@ async function registrationOptions(
    rpID: string,
    unverifiedUser: UnverifiedUserItem,
    build: (challenge: string) => Challenge,
+   limitExisting: boolean = true,
 ): Promise<Response> {
    if (!unverifiedUser) {
       throw new ParamError('invalid user');
    }
 
    try {
-      // Consistent so the list matches recently registered passkeys
-      const auths = await Authenticators.query
-         .byUserId({
-            userId: unverifiedUser.userId,
-         })
-         .go({ consistent: true, pages: 'all' });
-
-      // TODO: consider optimizing with a count on Users
-      if (auths.data.length >= api.MAX_PASSKEYS) {
-         throw new ParamError(`passkey limit reached for ${unverifiedUser.userId}`);
-      }
-
       let excludeCreds: {
          id: string;
          transports?: string[];
       }[] = [];
 
-      if (auths?.data) {
-         excludeCreds = auths.data.map((cred: AuthItem) => ({
-            id: cred.credentialId,
-            transports: cred.transports,
-         }));
+      if (limitExisting) {
+         // Consistent so the list matches recently registered passkeys
+         const auths = await Authenticators.query
+            .byUserId({
+               userId: unverifiedUser.userId,
+            })
+            .go({ consistent: true, pages: 'all' });
+
+         // TODO: consider optimizing with a count on Users
+         if (auths.data.length >= api.MAX_PASSKEYS) {
+            throw new ParamError(`passkey limit reached for ${unverifiedUser.userId}`);
+         }
+
+         if (auths?.data) {
+            excludeCreds = auths.data.map((cred: AuthItem) => ({
+               id: cred.credentialId,
+               transports: cred.transports,
+            }));
+         }
       }
 
       const options: PublicKeyCredentialCreationOptionsJSON = await generateRegistrationOptions({
@@ -1438,7 +1505,7 @@ async function _deleteAllPasskeys(verifiedUser: VerifiedUserItem): Promise<void>
 
       deleted = !result.canceled;
       if (!deleted) {
-         const usersResult = result.data[auths.data.length];
+         const usersResult = result.data[result.data.length - 1];
          if (usersResult.code === 'ConditionalCheckFailed') {
             // If passkeySetVersion matches, it means the session or recovery key changed rather than
             // passkeySetVersion, so we abort the delete
@@ -1457,6 +1524,70 @@ async function _deleteAllPasskeys(verifiedUser: VerifiedUserItem): Promise<void>
    }
    verifiedUser.lastCredentialId = '';
    verifiedUser.authCount += 1;
+}
+
+// Throws AuthError when the session or recovery key changed after verifiedUser was read. On success
+// the account has only the new passkey, and verifiedUser has a new session.
+async function _switchToPrf(
+   verifiedUser: VerifiedUserItem,
+   auth: AuthItem,
+   recoveryUserCredEnc: string,
+): Promise<void> {
+   let switched = false;
+   for (let attempt = 0; !switched && attempt < cc.RETRIES; attempt++) {
+      const { passkeySetVersion } = await _getPasskeysState(verifiedUser.userId);
+
+      // Reads 'all' pages so no passkeys are missed
+      const auths = await Authenticators.query
+         .byUserId({
+            userId: verifiedUser.userId,
+         })
+         .go({ attributes: ['userId', 'credentialId'], pages: 'all', consistent: true });
+
+      if (auths.data.some((passkey) => passkey.credentialId === auth.credentialId)) {
+         throw new ParamError('new passkey matches an existing passkey');
+      }
+
+      const result: { canceled: boolean; data: readonly TransactionItem<Partial<UnverifiedUserItem>>[] } =
+         await AccountService.transaction
+            .write(({ users, authenticators }) => [
+               authenticators.create(auth).commit(),
+               ...auths.data.map((passkey) => authenticators.delete(passkey).commit()),
+               users
+                  .patch({ userId: verifiedUser.userId })
+                  .data(_startSessionUpdate(auth.credentialId))
+                  .set({ prf: true, userCredEnc: recoveryUserCredEnc })
+                  .remove(['userCredEncOld'])
+                  .add({ passkeySetVersion: 1 })
+                  .where(_sessionAndPasskeySetUnchanged(verifiedUser, passkeySetVersion))
+                  .where(_recoveryKeyUnchanged(verifiedUser))
+                  .commit({ response: 'all_old' }),
+            ])
+            .go();
+
+      switched = !result.canceled;
+      if (!switched) {
+         const usersResult = result.data[result.data.length - 1];
+         if (usersResult.code === 'ConditionalCheckFailed') {
+            // If passkeySetVersion matches, it means the session or recovery key changed rather than
+            // passkeySetVersion, so we abort the switch
+            if (usersResult.item?.passkeySetVersion === passkeySetVersion) {
+               throw new AuthError();
+            }
+         } else if (!result.data.some((item) => item.code === 'TransactionConflict')) {
+            throw new Error(`prf upgrade switch failed: ${result.data.map((item) => item.code).join(', ')}`);
+         }
+         await setTimeout(randomInt(5, 25));
+      }
+   }
+
+   if (!switched) {
+      throw new TransactionError();
+   }
+   verifiedUser.lastCredentialId = auth.credentialId;
+   verifiedUser.authCount += 1;
+   verifiedUser.prf = true;
+   verifiedUser.userCredEnc = recoveryUserCredEnc;
 }
 
 export async function loadAuthenticators(
@@ -1783,9 +1914,15 @@ async function postRecover3(httpDetails: HttpDetails): Promise<Response> {
       Users.patch({ userId: verifiedUser.userId })
          .data(_endSessionUpdate())
          .where(_recoveryKeyUnchanged(verifiedUser))
-         .go({ response: 'all_new', returnOnConditionCheckFailure: true }),
+         // Ensure PRF state hasn't changed because response data depends on it
+         .where(_prfUnchanged(verifiedUser))
+         .go({ response: 'all_new', returnOnConditionCheckFailure: 'all_old' }),
    );
    if (updated.rejected) {
+      // With recoveryPubKey unchanged, the words proof still holds, so the client can retry
+      if (updated.data?.prf !== verifiedUser.prf) {
+         throw new TransactionError();
+      }
       throw new AuthError();
    }
    verifiedUser.lastCredentialId = '';
@@ -1937,7 +2074,7 @@ async function verifyCsrf(verifiedUser: VerifiedUserItem, checkCsrf: boolean, he
    }
 }
 
-async function verifyCookie(cookie: string, rpID: string): Promise<VerifiedUserItem> {
+async function verifyCookie(cookie: string, rpID: string, consistentRead: boolean): Promise<VerifiedUserItem> {
    try {
       const match = /^__Host-JWT=(.+)$/.exec(cookie);
       if (!match?.[1] || match[1].length < 10) {
@@ -1954,41 +2091,35 @@ async function verifyCookie(cookie: string, rpID: string): Promise<VerifiedUserI
          throw new Error('invalid cookie');
       }
 
-      const verifyWithUser = async (
-         unverifiedUser: UnverifiedUserItem,
-         consistent: boolean,
-      ): Promise<VerifiedUserItem> => {
-         const jwtKey = await getSessionKey(unverifiedUser, 'jwt_key');
-
-         // Internally verifies exp date set with expiresIn during cookie creation
-         const verifiedPayload = verify(token, jwtKey, {
-            algorithms: ['HS512'],
-            issuer: rpID,
-            complete: false,
-         }) as JwtPayload;
-
-         if (!verifiedPayload || verifiedPayload.iss !== rpID) {
-            throw new Error('invalid cookie');
-         }
-
-         const verifiedUser = checkVerified(unverifiedUser, verifiedPayload.userId);
-
-         // This can happen if a passkey deletion interleaves with a signin using that passkey
-         const sessionPasskey = await Authenticators.get({
-            userId: verifiedUser.userId,
-            credentialId: verifiedUser.lastCredentialId!,
-         }).go({ attributes: ['credentialId'], consistent });
-
-         if (!sessionPasskey.data) {
-            throw new Error('session passkey not found');
-         }
-
-         return verifiedUser;
-      };
-
       const cookieAgeSec = Date.now() / 1000 - (unverifiedPayload.iat ?? 0);
-      const consistent = cookieAgeSec <= RECENT_COOKIE_SEC;
-      return await verifyWithUser(await getUnverifiedUser(unverifiedPayload.userId, consistent), consistent);
+      const consistent = consistentRead || cookieAgeSec <= RECENT_COOKIE_SEC;
+      const unverifiedUser = await getUnverifiedUser(unverifiedPayload.userId, consistent);
+      const jwtKey = await getSessionKey(unverifiedUser, 'jwt_key');
+
+      // Internally verifies exp date set with expiresIn during cookie creation
+      const verifiedPayload = verify(token, jwtKey, {
+         algorithms: ['HS512'],
+         issuer: rpID,
+         complete: false,
+      }) as JwtPayload;
+
+      if (!verifiedPayload || verifiedPayload.iss !== rpID) {
+         throw new Error('invalid cookie');
+      }
+
+      const verifiedUser = checkVerified(unverifiedUser, verifiedPayload.userId);
+
+      // This can happen if a passkey deletion interleaves with a signin using that passkey
+      const sessionPasskey = await Authenticators.get({
+         userId: verifiedUser.userId,
+         credentialId: verifiedUser.lastCredentialId!,
+      }).go({ attributes: ['credentialId'], consistent });
+
+      if (!sessionPasskey.data) {
+         throw new Error('session passkey not found');
+      }
+
+      return verifiedUser;
    } catch (err) {
       console.error(err);
       throw new AuthError();
@@ -2060,7 +2191,7 @@ export async function handler(event: APIGatewayProxyEventV2, _context: Context) 
          const headerCsrf = event.headers['x-csrf-token'];
 
          // these throw an exception if cookie or headerCsrf is invalid
-         verifiedUser = await verifyCookie(httpDetails.cookie, httpDetails.rpID);
+         verifiedUser = await verifyCookie(httpDetails.cookie, httpDetails.rpID, route.consistentRead === true);
          await verifyCsrf(verifiedUser, httpDetails.checkCsrf, headerCsrf);
 
          if (route.proof === 'challenge') {
@@ -2128,6 +2259,15 @@ const METHODMAP: MethodMap = {
          proof: 'nonce',
          handler: getPasskeyOptions,
       },
+      {
+         name: 'getPrfUpgradeOptions',
+         pattern: Patterns.prfUpgradeOptions,
+         version: 1,
+         authorize: true,
+         proof: 'nonce',
+         consistentRead: true,
+         handler: getPrfUpgradeOptions,
+      },
       // Special case of an authenticated method that does not require csrf. Needed so GET session works in a fresh
       // tab/window, and is safe since csrf isn't technically needed for GET calls due to Same-Origin
       {
@@ -2172,6 +2312,15 @@ const METHODMAP: MethodMap = {
          authorize: true,
          proof: 'challenge',
          handler: postPasskeyVerify,
+      },
+      {
+         name: 'postPrfUpgradeVerify',
+         pattern: Patterns.prfUpgradeVerify,
+         version: 1,
+         authorize: true,
+         proof: 'challenge',
+         consistentRead: true,
+         handler: postPrfUpgradeVerify,
       },
       {
          name: 'postRegOptions',

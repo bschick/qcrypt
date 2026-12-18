@@ -84,9 +84,12 @@ export function isReservedTestUserName(userName: string): boolean {
    return userName.toLowerCase().startsWith('pwtesty_');
 }
 
+export type AuthPurpose = 'auth';
+export type BoundPurpose = 'reg' | 'add' | 'recover' | 'confirm' | 'prfupgrade';
+
 export type Challenge = { challenge: string } & (
-   | { purpose: 'auth'; userId: string; binding?: never }
-   | { purpose: 'reg' | 'add' | 'recover' | 'confirm'; userId: string; binding: string }
+   | { purpose: AuthPurpose; userId: string; binding?: never }
+   | { purpose: BoundPurpose; userId: string; binding: string }
 );
 
 // The challenge must match the given userId, unless it is an auth challenge created with UNKNOWN_USER_ID.
