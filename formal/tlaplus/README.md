@@ -279,6 +279,6 @@ headline properties:
 | I18 | Only a verified account has a passkey | the server code | `two-writes` and `two-writes-no-stop` of `Registration.tla` |
 | I19 | Every passkey of a PRF account has a passkey userCredEnc | the server code with the PRF upgrade | the upgrade without its version condition; add passkey without its authCount condition |
 | — | A recovery's recover/verify finds the `prf` that its recover3 response gave | the server code with the PRF upgrade | recover3 answering `prf` from its read instead of its written item |
-| — | A sign-in that answered `prf: false` after an upgrade committed never starts a usable session | the server code with the PRF upgrade | `write-path-upgrade-session-stale`, the same violation as I4's |
+| — | A sign-in that answered `prf: false` after an upgrade committed never starts a usable session | the server code with the PRF upgrade | `write-path-upgrade-session-stale` and `write-path-upgrade-words-stale`, the same violation as I4's |
 | S-B1, S-B2 | A confirm or recover challenge is consumed only by a request whose Users read found the record unwritten since the challenge was stored | every variant that runs recovery | — |
 | S-B3 | A recovery does not complete once a later recover3 was accepted | — | `unconditional-two-recoveries`, `conditional-two-recoveries`, `write-path-two-recoveries`; the later recover3's write then ends the completed recovery's session |

@@ -485,22 +485,25 @@ change that affects either needs both models run.
 | `write-path-upgrade-session` | sign-in, logout, add, upgrade, three observers | the switch against the session handlers |
 | `write-path-upgrade-session-stale` | as above | the same with every cookie's reads eventually consistent |
 | `write-path-upgrade-words` | sign-in, replace, delete, upgrade, three observers | the switch against a words replacement and the last passkey's delete |
+| `write-path-upgrade-words-stale` | as above | the same with every cookie's reads eventually consistent |
+| `write-path-upgrade-delete` | sign-in, add, delete, upgrade, three observers | the switch against the delete of another passkey or of the session's passkey |
 | `write-path-upgrade-recovery` | replace, recover3, confirm, recover/verify, upgrade, three observers | the switch against a recovery |
 | `write-path-two-upgrades` | sign-in, add, two upgrades, four observers | two upgrades at once |
 
-All five run with the server-code switches. Sign-in, logout, add, replace and delete together
-with the upgrade pass 7.6 million states without finishing in 22 minutes, so replace and delete
-run in the `-words` variant.
+All seven run with the server-code switches. Sign-in, logout, add, replace and delete together
+with the upgrade pass 7.6 million states without finishing in 22 minutes, so replace runs in the
+`-words` variant, and delete runs there and in `-delete`. In `-words` the account has one passkey,
+so every delete is the last passkey's; `-delete` adds a passkey first.
 
 | Property | Holds in | Violated in |
 |---|---|---|
-| I14: on a PRF account, userCredEnc is under the words of P | the five variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-key`, `drop-replace-session-upgrade` |
-| I15: no write turns a PRF account into a no-PRF one | the five variants above | — |
-| I19: every passkey of a PRF account has a passkey userCredEnc | the five variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-version`, `drop-add-session-upgrade` |
-| I5 for the upgrade: the switch commits only while N equals the cookie's | the five variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-session` |
+| I14: on a PRF account, userCredEnc is under the words of P | the seven variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-key`, `drop-replace-session-upgrade` |
+| I15: no write turns a PRF account into a no-PRF one | the seven variants above | — |
+| I19: every passkey of a PRF account has a passkey userCredEnc | the seven variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-version`, `drop-add-session-upgrade` |
+| I5 for the upgrade: the switch commits only while N equals the cookie's | the seven variants above, and the `drop-*` variants below not listed as violated | `drop-upgrade-session` |
 | RecoveryModeAgrees: recover/verify's read finds the `prf` that recover3's response gave | `write-path-upgrade-recovery` | `drop-recover3-item-upgrade` |
-| NoPrfReplySessionRefused: a sign-in whose response said `prf: false` after a switch committed never starts a session that verifyCookie accepts | `write-path-upgrade-session` | `write-path-upgrade-session-stale` |
-| the existing server-code properties each variant lists | all five | I4 in `write-path-upgrade-session-stale` |
+| NoPrfReplySessionRefused: a sign-in whose response said `prf: false` after a switch committed never starts a session that verifyCookie accepts | `write-path-upgrade-session`, `write-path-upgrade-delete` | `write-path-upgrade-session-stale`, `write-path-upgrade-words-stale` |
+| the existing server-code properties each variant lists | all seven | I4 in both `-stale` variants |
 
 | Variant | Condition removed | Violated without it |
 |---|---|---|
@@ -512,8 +515,8 @@ run in the `-words` variant.
 | `drop-recover3-item-upgrade` | recover3's response taking `prf` from the written item | RecoveryModeAgrees |
 
 **The counterexamples.**
-- **N (`drop-upgrade-session`):** a logout ends the session. The upgrade's stale cookie read still
-  matches the cookie, and the switch commits on the ended session.
+- **N (`drop-upgrade-session`):** a sign-in moves N, which ends the session. The upgrade's stale
+  cookie read still matches the old cookie, and the switch commits on the ended session.
 - **Version (`drop-upgrade-version`):** an add passkey request whose read found a no-PRF account
   creates c1 after the upgrade's passkey query. The switch deletes only the queried c0, which
   leaves c1 without a passkey userCredEnc on a PRF account.
@@ -530,10 +533,11 @@ run in the `-words` variant.
 - **recover3's response (`drop-recover3-item-upgrade`):** recover3 reads a no-PRF account. The
   switch commits, with P unchanged, so recover3's write then commits too. Its response says
   `prf: false` from the read, confirm deletes every passkey, and recover/verify reads a PRF account.
-- **No fresh-read floor (`write-path-upgrade-session-stale`):** the sign-in trace below, followed by
-  a logout whose stale passkey lookup finds the deleted c0 and accepts the sign-in's cookie. It is
-  the same violation as I4 in `write-path-session-stale`, and `FRESH_CONSISTENT` removes both. I14,
-  I15 and I19 hold without it.
+- **No fresh-read floor (`write-path-upgrade-session-stale`, `write-path-upgrade-words-stale`):**
+  the sign-in trace below, followed by a logout or a words replacement whose stale passkey lookup
+  finds the deleted c0 and accepts the sign-in's cookie. It is the same violation as I4 in
+  `write-path-session-stale`, and `FRESH_CONSISTENT` removes both. I14, I15 and I19 hold without it.
+  Only `-words-stale` changes P, so it is the one that checks I14 against a stale read of P.
 
 **A sign-in across the switch.** A sign-in reads its passkey c0 and a no-PRF account, and patches
 c0's `lastLogin`. The switch deletes c0, and the sign-in's session write lands after it, so its
@@ -547,8 +551,10 @@ response step fails, since the passkey has no passkey userCredEnc.
 **Other orders the witnesses show.**
 - A switch that commits. Its cookie verifies, and replace words with that cookie stores the new
   words with a userCredEnc under them.
-- A switch refused after a logout or a words replacement, and retried after an add moved the
+- A switch refused after a sign-in or a words replacement, and retried after an add moved the
   version or after the last passkey's delete removed the user, where the retry ends.
+- In `-delete`, a switch retried after the delete of another passkey moved the version, which then
+  commits, and a switch refused on N after the delete of the session's passkey ended the session.
 - A switch between recover3's read and its write. recover3's response takes `prf: true` from the
   written item, and the recovery completes in PRF mode with its passkey holding a passkey
   userCredEnc. Once recover3 has written, no cookie matches the record, so no switch lands later in

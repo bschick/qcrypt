@@ -46,7 +46,7 @@ state, all from the no-PRF → PRF upgrade:
 |---|---|---|---|
 | A credential stored with a ciphertext exists only on a PRF account, and a PRF account stays PRF | the per-credential account mode, which must give every reply the code's account flag gives; and leaving out runs where the attacker reads old credentials' replies after the switch | TLA+ I15 (`Act_I15_PrfOnlyToPrf`), and the code: each handler takes a ciphertext only when its read finds a PRF account | an account flag needs a negative table lookup, whose "no entry" branch ProVerif always allows |
 | The switch stores cd_r only while recoveryPubKey is the pk_R its challenge bound | the switch's single (pk_R, cd_r) insert | TLA+ I14, which fails without the switch's recoveryPubKey condition (`drop-upgrade-key`) | ProVerif tables cannot be updated in place |
-| After the switch, the account holds no KMS copy of u_c | the `KmsDumped` restriction | for userCredEnc, TLA+: the switch is one transaction, and I14 and I15 keep userCredEnc under the words afterwards; for userCredEncOld, the code: only reg/verify writes it | tables only grow, so a delete has to be a restriction |
+| After the switch, the account holds no KMS copy of u_c | the `KmsDumped` restriction | for userCredEnc, TLA+: the switch is one transaction, and I14 and I15 keep userCredEnc under the words afterwards; for userCredEncOld, the code: only reg/verify writes it, and the switch's Users update removes it, which neither model checks | tables only grow, so a delete has to be a restriction |
 
 ## Paired properties
 

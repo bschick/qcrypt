@@ -146,6 +146,8 @@ m4_changequote({{,}})m4_dnl
      recovery-noprf-prfupgrade-reach  SCN_RECOVERY NOPRF PRFUPGRADE REACH_ONLY RCV STORE UNIQUSER PRECISE
      recovery-noprf-prfupgrade-cookieuc  SCN_RECOVERY NOPRF PRFUPGRADE LEAK_COOKIE_UC KEY_UI STORE RCV UNIQUSER NOBT PRECISE
      recovery-noprf-prfupgrade-cookieuc-norecproof  SCN_RECOVERY NOPRF PRFUPGRADE LEAK_COOKIE_UC KEY_UI STORE RCV UNIQUSER NOBT PRECISE MUT_UPG_NORECPROOF
+     recovery-noprf-prfupgrade-log  SCN_RECOVERY NOPRF PRFUPGRADE LEAK_LOG LOG_NOREGVER KEY_UI STORE
+     recovery-noprf-prfupgrade-log-noupgchal  SCN_RECOVERY NOPRF PRFUPGRADE LEAK_LOG LOG_NOREGVER KEY_UI STORE MUT_NOSTORE_PUPG RCV UNIQUSER NOBT PRECISE
    END VARIANTS}} *)
 
 (* NOBT turns off backtracking in trace reconstruction. Under the restrictions, a derivation can
@@ -472,7 +474,7 @@ m4_define({{PREC_STRIP}}, {{}})
    Without STORE these mutations would change nothing, so m4 stops with an error instead. *)
 m4_define({{REUSE}}, {{m4_ifdef({{MUT_NOSTORE_$1}}, {{ || pu = $1 }})}})
 m4_define({{REUSABLE}},
-   REUSE(NAPI)REUSE(NWORDS)REUSE(PREG)REUSE(PAUTH)REUSE(PADD)REUSE(PCONFIRM)REUSE(PRECOVER))
+   REUSE(NAPI)REUSE(NWORDS)REUSE(PREG)REUSE(PAUTH)REUSE(PADD)REUSE(PCONFIRM)REUSE(PRECOVER)REUSE(PUPG))
 m4_ifdef({{STORE}}, {{
 restriction pu: bitstring, ch: bitstring, s1: bitstring, s2: bitstring;
    event(Consumed(pu, ch, s1)) && event(Consumed(pu, ch, s2)) ==> s1 = s2 REUSABLE.
@@ -534,6 +536,9 @@ query ui: bitstring; event(Accepted(c, RECVER, ui)) && event(AliceUi(ui)).
 m4_ifdef({{GENERIC_API}}, {{
 query ui: bitstring; event(Accepted(c, API, ui)) && event(AliceUi(ui)).
 }})
+}})
+m4_ifdef({{PRFUPGRADE}}, {{
+query ui: bitstring; event(Accepted(c, UPGVER, ui)) && event(AliceUi(ui)).
 }})
 }}, {{
 m4_define({{LOGGED}}, {{}})
@@ -3962,4 +3967,48 @@ RESULT not attacker(urU[!2 = v_27,!1 = v_28]) is true.
 RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),ch_15)) is false.
 RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),ch_15)) cannot be proved.
 RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),ch_15)) cannot be proved.
+END *)}})
+
+m4_ifdef({{VARIANT_recovery_noprf_prfupgrade_log}}, {{(* EXPECTPV
+RESULT not (event(Accepted(c[],REGVER,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],REPLACE,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],REC3,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],CONFIRM,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],RECVER,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],UPGVER,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT event(ServerRecover3(u,n_3,pkU_17)) && event(AliceUi(u)) ==> event(ClientRecoverIntent(u,n_3)) is true.
+RESULT event(ServerConfirm(u,ch_15,pkU_17)) && event(AliceUi(u)) ==> event(ClientConfirm(u,ch_15)) is true.
+RESULT event(ServerReplaced(u,pk,pkU_17)) && event(AliceUi(u)) ==> event(ClientReplace(u,pk)) is true.
+RESULT event(ServerCredAdded(u,id,pk,pkU_17)) && event(AliceUi(u)) ==> event(AliceCredCreated(u,id,pk)) is true.
+RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && attacker(x)) is true.
+RESULT not (event(AliceUc(a,x)) && attacker(x)) is true.
+RESULT not attacker(ur[!1 = v_27]) is true.
+RESULT not attacker(ur2[!2 = v_27,!1 = v_28]) is true.
+RESULT not attacker(urU[!2 = v_27,!1 = v_28]) is true.
+RESULT event(ServerPrfUpgraded(u,id,pr,cd,pk)) && event(AliceUi(u)) ==> event(ClientUpgrade(b,u,id,pr,ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
+END *)}})
+
+m4_ifdef({{VARIANT_recovery_noprf_prfupgrade_log_noupgchal}}, {{(* EXPECTPV
+RESULT not (event(Accepted(c[],REGVER,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],REPLACE,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],REC3,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],CONFIRM,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],RECVER,ui_32)) && event(AliceUi(ui_32))) is true.
+RESULT not (event(Accepted(c[],UPGVER,ui_32)) && event(AliceUi(ui_32))) is false.
+RESULT event(ServerRecover3(u,n_3,pkU_17)) && event(AliceUi(u)) ==> event(ClientRecoverIntent(u,n_3)) is true.
+RESULT event(ServerConfirm(u,ch_15,pkU_17)) && event(AliceUi(u)) ==> event(ClientConfirm(u,ch_15)) is true.
+RESULT event(ServerReplaced(u,pk,pkU_17)) && event(AliceUi(u)) ==> event(ClientReplace(u,pk)) is true.
+RESULT event(ServerCredAdded(u,id,pk,pkU_17)) && event(AliceUi(u)) ==> event(AliceCredCreated(u,id,pk)) is true.
+RESULT not (event(ServerUc(u,id,pk,x)) && event(AliceCredCreated(u,id,pk)) && attacker(x)) is true.
+RESULT not (event(AliceUc(a,x)) && attacker(x)) is true.
+RESULT not attacker(ur[!1 = v_27]) is true.
+RESULT not attacker(ur2[!2 = v_27,!1 = v_28]) is true.
+RESULT not attacker(urU[!2 = v_27,!1 = v_28]) is true.
+RESULT event(ServerPrfUpgraded(u,id,pr,cd,pk)) && event(AliceUi(u)) ==> event(ClientUpgrade(b,u,id,pr,ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur[!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(ur2[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
+RESULT event(ServerPrfUpgraded(u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),cd,pk)) ==> event(ClientUpgrade(b,u,id,sig_pk(kdf(ID1,kpR,rsec(urU[!2 = ik,!1 = ia],v_27))),ch_15)) is true.
 END *)}})

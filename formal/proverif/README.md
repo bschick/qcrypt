@@ -322,8 +322,10 @@ per account:
   upgrade's first word entry in no-PRF mode, with her own u_c, over private TLS. No variant lets
   the attacker read those replies. A variant where it can, such as broken TLS after the switch or
   an attacker holding an old passkey, would report attacks the real server prevents, so those are
-  not modeled. The real server prevents them because, by the same I15, it answers no credential in
-  no-PRF mode after the switch.
+  not modeled. The real server prevents them because, by the same I15, a request that reads the
+  account after the switch never answers in no-PRF mode. A sign-in that read it before the switch
+  can still answer in no-PRF mode after it (TLA+'s `NoNoPrfReplyAfterSwitch` witness), but only to
+  the holder of an old passkey, who could have signed in a moment earlier.
 
 Browser sessions hold their account mode. A sign-in, a recovery and the upgrade write it, and a
 session restore takes the reply's mode after the pin's mode check
@@ -479,3 +481,4 @@ it.
 |---|---|---|---|
 | A-G1 | After the switch, a server the attacker takes over later never learns the account's u_c, and a sign-in or recovery with the switch's passkey or words never adopts a u_c it knows or treats the account as no-PRF | a malicious server after an honest switch | Alice's old untagged passkey and 24-word set on a browser with no pin (the accepted exposure) |
 | A-G2 | A switch on Alice's account is one her browser made, and one that stores cd_r under one of her word sets' pk_R was built by her browser with that set | a network attacker; a leaked session; for the second part, a leaked cookie together with u_c | — |
+| A-N1 | A logged prfupgrade/verify of Alice's is never accepted again | a request log | — |

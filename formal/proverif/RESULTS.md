@@ -218,6 +218,8 @@ path. A no-PRF reg/verify body carries u_c, so the no-PRF `log` variants other t
 | `recovery-noprf-log-noconfirmchal-nobind` | no-PRF | confirm challenge, and no binding check | **attack**: confirm | hold: recover/verify needs a proof made with u_c |
 | `recovery-noprf-log-noconfirmchal-nobind-noproof` | no-PRF | confirm challenge, no binding check, and no recover/verify proof | **attack**: all but registration | all **attack** except word secrecy |
 | `recovery-noprf-log-onectx-noreplnonce` | no-PRF | replace words' nonce, with one context | **attack**: all but registration | all **attack** except word secrecy |
+| `recovery-noprf-prfupgrade-log` | no-PRF, with the upgrade | none, with reg/verify left out of the log | holds, prfupgrade/verify included | hold |
+| `recovery-noprf-prfupgrade-log-noupgchal` | no-PRF, with the upgrade | prfupgrade challenge | **attack**: prfupgrade/verify | hold |
 
 The logged requests also carry the session cookie, CSRF token and pk_U, so the PRF base variants
 show that a full request log breaks none of the other properties.
@@ -531,6 +533,9 @@ The variants:
 - **`recovery-noprf-prfupgrade-cookieuc`** (`LEAK_COOKIE_UC KEY_UI`): the attacker also holds
   Alice's cookie and u_c, but not her words. `-cookieuc-norecproof` (`MUT_UPG_NORECPROOF`) drops
   the recovery proof from prfupgrade/verify.
+- **`recovery-noprf-prfupgrade-log`** (`LEAK_LOG LOG_NOREGVER KEY_UI STORE`): as `-net`, with every
+  accepted request copied to the attacker, as in "Replay". `-log-noupgchal` (`MUT_NOSTORE_PUPG`)
+  lets the prfupgrade challenge be consumed more than once.
 - **`malicious-prfupgrade`** (`EXISTING MAL_RECOVERY NOPRF`): Alice's existing no-PRF account,
   with an untagged passkey and a 24-word set, upgrades in phase 0 on an honest server, from the
   registering browser or a browser with no pin. The attacker takes the server over in phase 1,
@@ -551,6 +556,7 @@ The variants:
 | A-T1, A-U1, — | As in "Malicious server" | **true** in every upgrade variant, except where a mutation removes the check |
 | A-G2 | A switch on Alice's account is one her browser made | **true** in `recovery-noprf-prfupgrade-net` and `-session` |
 | A-G2 | A switch that stores cd_r under the pk_R of one of Alice's word sets (from registration, from replacing words, or the upgrade's own) is one her browser built with that set | **true** in `-net`, `-session` and `-cookieuc` |
+| A-N1 | Alice's account accepts no logged prfupgrade/verify request a second time | **true** in `recovery-noprf-prfupgrade-log` |
 | A-L1, A-R1, A-Z1, A-K2, A-S1 | As in `login-noprf-net`, with the upgrade interleaved. A-R1 covers the switch's passkey, and A-Z1 the two upgrade requests | **true** in `login-noprf-prfupgrade-net` |
 | A-V1 to A-V3, A-R1, A-S1 | As in `recovery-noprf-net`, with the upgrade interleaved | **true** in `-net` and `-session`; attack in `-cookieuc`, by design |
 | A-S1 | All three of Alice's word sets stay secret | **true** in every `recovery-noprf-prfupgrade` variant |
@@ -586,6 +592,7 @@ What the traces show:
 | `malicious-prfupgrade-nomodecheck` | the recover/verify check that the reply's mode equals the mode the recovery started in | A-G1 **attack**: with the switch's words, recover3 reports PRF and recover/verify reports no-PRF, and a browser with no pin pins the account as no-PRF |
 | `malicious-prfupgrade-firstuse-nouicheck` | the user-id check on the upgrade reply | A-U1 **attack**: the browser pins the reply's user id as PRF and moves the session to it, still holding the session's u_c |
 | `recovery-noprf-prfupgrade-cookieuc-norecproof` | the recovery proof in prfupgrade/verify | A-G2 **attack** for the registration words: with Alice's cookie and u_c, the attacker gets the CSRF token from `GET session`, calls prfupgrade/options, and sends prfupgrade/verify with its own passkey, cd_p and cd_r. The server stores a cd_r under her pk_R that her words cannot open. For the other two word sets the query ends in "cannot be proved": the same attack needs her to replace her words first, and reconstruction without backtracking does not finish it |
+| `recovery-noprf-prfupgrade-log-noupgchal` | the prfupgrade challenge's single use | A-N1 **attack**: the attacker resends Alice's logged prfupgrade/verify, and the server consumes its challenge a second time and accepts it. The model's server keeps serving the account after the switch, so only the challenge's single use refuses the copy. The other properties hold |
 
 In `malicious-prfupgrade-keeppasskey`, the query on passkeys tagged from server-known u_c ends in
 "cannot be proved", since reconstruction there runs without backtracking. `malicious-prfupgrade`
