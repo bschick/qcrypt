@@ -20,8 +20,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
 
-import { describe, it, beforeAll, afterAll, expect } from 'vitest';
+import { describe, it, beforeAll, afterAll, afterEach, expect } from 'vitest';
 import * as api from '@qcrypt/api';
+import { bytesToBase64, getRandom } from '@qcrypt/crypto';
 import { USERCRED_BYTES } from '@qcrypt/crypto/consts';
 import {
    getJson,
@@ -29,9 +30,14 @@ import {
    patchJson,
    deleteJson,
    requestRaw,
+   createPrfUpgradePasskey,
+   deleteAllPasskeys,
    expectPasskeyDeleted,
+   postPasskeyVerify,
+   registerNewCredential,
    registerTestUser,
    setSessionSigner,
+   type TestUser,
 } from './common';
 
 // Full fuzz is hundreds of live requests; gate it so normal runs stay quick.
@@ -140,6 +146,43 @@ async function fuzzPost(
       }
       const res = await postJson(path, data, { 'x-csrf-token': csrf }, cookie);
       expect(res.status).toBeGreaterThanOrEqual(400);
+   }
+}
+
+const challengeFuzzValues = FULL_FUZZ ? badIds : badIdsSmall;
+const challengeFuzzTimeout = FULL_FUZZ ? 300000 : 120000;
+
+// The server checks these fields before it consumes the challenge
+const checkedBeforeChallenge = ['challenge', 'response', 'response.transports'];
+
+// The server checks these fields only after it consumes the challenge
+const checkedAfterChallenge = ['id', 'rawId', 'type', 'response.clientDataJSON', 'response.attestationObject'];
+
+// Returns body with field set to value. A field inside response is named 'response.<key>'. An
+// undefined value leaves the field out of the JSON.
+function withField<T extends api.PasskeyVerifyRequest>(body: T, field: string, value: unknown): T {
+   const key = field.replace(/^response\./, '');
+   return key === field ? { ...body, [field]: value } : { ...body, response: { ...body.response, [key]: value } };
+}
+
+// Sends a new makeBody() request for each field and value, with the field set to the value. The
+// proof signs the unchanged challenge. Any 500 fails, since the server sends 500 only for an
+// uncaught exception. Each failure names its field and value, and the remaining requests still run.
+async function fuzzChallengeRoute(
+   user: TestUser,
+   path: string,
+   makeBody: () => Promise<api.PasskeyVerifyRequest>,
+   fields: string[],
+) {
+   for (const field of fields) {
+      for (const value of challengeFuzzValues) {
+         const body = await makeBody();
+         const fuzzed = withField(body, field, value);
+         const res = await postPasskeyVerify(user, fuzzed, user.csrf, user.cookie, path, body.challenge);
+         const label = `${path} ${field}=${JSON.stringify(value) ?? 'undefined'}`;
+         expect.soft(res.status, label).toBeGreaterThanOrEqual(400);
+         expect.soft(res.status, label).toBeLessThan(500);
+      }
    }
 }
 
@@ -253,6 +296,9 @@ describe('api fuzzing (authenticated)', () => {
          const addPasskey = await requestRaw('POST', '/v1/passkeys/verify', json, proved, cookie);
          expect(addPasskey.status).toBe(400);
 
+         const prfUpgrade = await requestRaw('POST', '/v1/prfupgrade/verify', json, proved, cookie);
+         expect(prfUpgrade.status).toBe(400);
+
          const authOptions = await requestRaw('POST', '/v1/auth/options', json);
          expect(authOptions.status).toBe(400);
       }
@@ -273,5 +319,92 @@ describe('api fuzzing (unauthenticated)', () => {
          await fullFuzz('', fakeCsrf, fakeUserId);
       },
       180000,
+   );
+});
+
+describe('api fuzzing (challenge proof routes)', () => {
+   let current: TestUser | undefined;
+
+   afterEach(async () => {
+      if (current) {
+         const user = current;
+         current = undefined;
+         await deleteAllPasskeys(user);
+      }
+      setSessionSigner(undefined);
+   });
+
+   it(
+      'rejects each malformed field of passkeys/verify',
+      async () => {
+         const user = await registerTestUser(true);
+         current = user;
+         const path = '/v1/passkeys/verify';
+         const newPasskeyBody = async (challenge?: string) => {
+            const optionsRes = await getJson('/v1/passkeys/options', { 'x-csrf-token': user.csrf }, user.cookie);
+            expect(optionsRes.status).toBe(200);
+            const options = { ...optionsRes.data, challenge: challenge ?? optionsRes.data.challenge };
+            const { attestation, passkeyUserCredEnc } = await registerNewCredential(user, options);
+            return api.makeAddVerifyRequest(attestation as api.RegistrationFields, {
+               challenge: options.challenge,
+               passkeyUserCredEnc,
+            });
+         };
+
+         const valid = await newPasskeyBody();
+         const added = await postPasskeyVerify(user, valid, user.csrf, user.cookie, path);
+         expect(added.status).toBe(200);
+
+         // The server never issued this challenge, so no request carrying it can add a passkey
+         const unissued = await newPasskeyBody(bytesToBase64(getRandom(api.CHALLENGE_BYTES)));
+         await fuzzChallengeRoute(user, path, async () => unissued, [...checkedBeforeChallenge, 'passkeyUserCredEnc']);
+         await fuzzChallengeRoute(user, path, () => newPasskeyBody(), checkedAfterChallenge);
+      },
+      challengeFuzzTimeout,
+   );
+
+   it(
+      'rejects each malformed path, method and field of the PRF upgrade',
+      async () => {
+         const user = await registerTestUser(false, undefined, { latentPrf: true });
+         current = user;
+         const auth = { 'x-csrf-token': user.csrf };
+         const path = '/v1/prfupgrade/verify';
+         const upgradeBody = async (challenge?: string) => {
+            const optionsRes = await getJson('/v1/prfupgrade/options', auth, user.cookie);
+            expect(optionsRes.status).toBe(200);
+            const options = { ...optionsRes.data, challenge: challenge ?? optionsRes.data.challenge };
+            const { body } = await createPrfUpgradePasskey(user, options, user.emulator);
+            return body;
+         };
+
+         // The server never issued this challenge, so no request carrying it can complete the upgrade
+         const unissued = await upgradeBody(bytesToBase64(getRandom(api.CHALLENGE_BYTES)));
+
+         for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+            const res = await requestRaw(method, '/v1/prfupgrade/options', undefined, auth, user.cookie);
+            expect(res.status).toBeGreaterThanOrEqual(400);
+            expect(res.status).toBeLessThan(500);
+         }
+         for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+            const res = await requestRaw(method, path, undefined, auth, user.cookie);
+            expect(res.status).toBeGreaterThanOrEqual(400);
+            expect(res.status).toBeLessThan(500);
+         }
+         await fuzzGet(user.cookie, user.csrf, '/v1/prfupgrade/{0}', [challengeFuzzValues]);
+         await fuzzGet(user.cookie, user.csrf, '/v1/prfupgrade/options/{0}', [challengeFuzzValues]);
+
+         const upgradeFields = ['passkeyUserCredEnc', 'recoveryUserCredEnc', 'recoveryTimestamp', 'recoverySignature'];
+         await fuzzChallengeRoute(user, path, async () => unissued, [...checkedBeforeChallenge, ...upgradeFields]);
+         await fuzzChallengeRoute(user, path, () => upgradeBody(), checkedAfterChallenge);
+
+         // An upgraded account cannot upgrade again, so the valid request comes last
+         const valid = await upgradeBody();
+         const upgraded = await postPasskeyVerify(user, valid, user.csrf, user.cookie, path);
+         expect(upgraded.status).toBe(200);
+         expect(upgraded.data.prf).toBe(true);
+         current = { ...user, credId: valid.id, cookie: upgraded.cookie, csrf: upgraded.data.csrf };
+      },
+      challengeFuzzTimeout,
    );
 });

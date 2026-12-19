@@ -43,6 +43,7 @@ import {
 } from '@qcrypt/crypto';
 import * as cc from '@qcrypt/crypto/consts';
 import { expect } from 'vitest';
+import { createHandle } from '../../web/src/app/services/credentialtag';
 
 // ----- Setup -----
 export const API_SERVER = process.env.QC_ENV === 'prod' ? 'https://quickcrypt.org' : 'https://test.quickcrypt.org';
@@ -66,6 +67,7 @@ const NO_NONCE_PROOF = [
    '/v1/recover/confirm',
    '/v1/recover/verify',
    '/v1/passkeys/verify',
+   '/v1/prfupgrade/verify',
 ];
 
 export function setSessionSigner(userId: string | undefined, userCred?: string): void {
@@ -378,6 +380,26 @@ export async function expectListedPasskeys(
    return res;
 }
 
+// Deletes the session's own passkey last, because deleting it ends the session. Deleting the last
+// passkey also deletes the account.
+export async function deleteAllPasskeys(user: TestUser): Promise<void> {
+   setSessionSigner(user.userId, user.userCred);
+   const auth = { 'x-csrf-token': user.csrf };
+   const listing = await getJson('/v1/user', auth, user.cookie);
+   expect(listing.status).toBe(200);
+
+   for (const info of listing.data.authenticators as api.AuthenticatorInfoResponse[]) {
+      if (info.credentialId !== user.credId) {
+         const res = await deleteJson(`/v1/passkeys/${info.credentialId}`, auth, user.cookie);
+         // The listing is read eventually consistently, so it can include a passkey already deleted
+         expect([200, 400]).toContain(res.status);
+      }
+   }
+   // With last=true, the server returns 409 if another passkey remains that the listing missed
+   const last = await deleteJson(`/v1/passkeys/${user.credId}?last=true`, auth, user.cookie);
+   expect(last.status).toBe(200);
+}
+
 const NAME_PREFIX = 'PWTesty_';
 const NAME_MAX_LEN = 31;
 const SKIP_WORDS = ['and', 'the', 'but', 'for', 'nor', 'yet', 'that', 'this', 'when', 'then', 'its'];
@@ -559,16 +581,55 @@ export async function addPasskey(user: TestUser, csrf: string, cookie: string): 
    return attestation.id;
 }
 
-// Sends passkeys/verify with a challenge proof over the body's challenge, signed with user's userCred
+// Sends body to path with a challenge proof signed with user's userCred. The proof signs
+// proofChallenge, which defaults to the body's challenge and can differ from it.
 export function postPasskeyVerify(
    user: TestUser,
    body: Record<string, unknown> & { challenge: string },
    csrf: string,
    cookie: string,
    path: string = '/v1/passkeys/verify',
+   proofChallenge: string = body.challenge,
 ) {
-   const headers = makeChallengeProofHeaders(path, body, base64ToBytes(user.userCred), user.userId, body.challenge);
+   const headers = makeChallengeProofHeaders(path, body, base64ToBytes(user.userCred), user.userId, proofChallenge);
    return postJson(path, body, { 'x-csrf-token': csrf, ...headers }, cookie);
+}
+
+export type PrfUpgradePasskey = {
+   body: api.PrfUpgradeVerifyRequest;
+   emulator: WebAuthnEmulator;
+   prfOutput: Uint8Array;
+};
+
+// Creates the PRF upgrade's new passkey under the tagged handle, as the browser does, and returns
+// the verify request that would register it
+export async function createPrfUpgradePasskey(
+   user: TestUser,
+   options: PublicKeyCredentialCreationOptionsJSON,
+   emulator: WebAuthnEmulator,
+): Promise<PrfUpgradePasskey> {
+   const userCred = base64ToBytes(user.userCred);
+   const { attestation, prfOutput } = createCredential(
+      emulator,
+      { ...options, user: { ...options.user, id: createHandle(user.userId, userCred) } },
+      true,
+   );
+
+   const recoveryTimestamp = String(Date.now());
+   const body = api.makePrfUpgradeVerifyRequest(attestation as api.RegistrationFields, {
+      challenge: options.challenge,
+      passkeyUserCredEnc: await prfEncrypt(userCred.slice(0), prfOutput.slice(0), user.userId),
+      recoveryUserCredEnc: await prfEncrypt(userCred.slice(0), user.recoverySecret.slice(0), user.userId),
+      recoveryTimestamp,
+      recoverySignature: api.createPrfUpgradeRecoveryProof(
+         user.recoverySecret,
+         user.userId,
+         recoveryTimestamp,
+         options.challenge,
+         api.getUserCredPubKey(userCred),
+      ),
+   });
+   return { body, emulator, prfOutput };
 }
 
 // Builds a passkey user handle from the account's user id and userCred

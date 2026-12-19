@@ -25,30 +25,30 @@ import type WebAuthnEmulator from 'nid-webauthn-emulator';
 import * as api from '@qcrypt/api';
 import { bytesToBase64, base64ToBytes, getRandom } from '@qcrypt/crypto';
 import { createHandle } from '../../web/src/app/services/credentialtag';
+import { USERCRED_ENC_MIN_BYTES } from '../src/consts';
 import {
    addPasskey,
-   createCredential,
+   createPrfUpgradePasskey,
+   deleteAllPasskeys,
    expectListedPasskeys,
-   expectPasskeyDeleted,
    getIsolatedWebAuthnEmulator,
    getJson,
    postJson,
    postPasskeyVerify,
    putJson,
    prfDecrypt,
-   prfEncrypt,
    readPrfOutput,
    registerTestUser,
    setSessionSigner,
    PRF_EXTENSION,
    RP_ORIGIN,
+   type PrfUpgradePasskey,
    type TestUser,
 } from './common';
 import { recover3Body, recoverAccount3, recoveryKeyBody } from './recovery.suite';
 
-// The account a test created. user holds its current session, passkey and recovery secret, and
-// credIds every passkey the account has.
-type Account = { user: TestUser; credIds: string[] };
+// The account a test created. user holds its current session, passkey and recovery secret.
+type Account = { user: TestUser };
 
 // A passkey created before tagging holds the user id text alone as its handle
 type StartHandle = 'untagged' | 'tagged';
@@ -66,17 +66,8 @@ async function registerUpgradable(handle: StartHandle): Promise<Account> {
       latentPrf: true,
       handle: handle === 'tagged' ? createHandle : untagged,
    });
-   current = { user, credIds: [user.credId] };
+   current = { user };
    return current;
-}
-
-// Deletes the first passkey last, because deleting an account's last passkey deletes the account
-async function deleteAccount(account: Account): Promise<void> {
-   const { user } = account;
-   setSessionSigner(user.userId, user.userCred);
-   for (const credId of [...account.credIds].reverse()) {
-      await expectPasskeyDeleted(credId, user.csrf, user.cookie);
-   }
 }
 
 function expectListed(account: Account, credIds: string[]) {
@@ -100,68 +91,62 @@ function getUpgradeOptions(account: Account) {
    return getJson('/v1/prfupgrade/options', { 'x-csrf-token': account.user.csrf }, account.user.cookie);
 }
 
-// Creates the new passkey under the tagged handle, as the browser does, and returns the verify
-// request that would register it
-async function createPrfPasskey(
-   account: Account,
-   options: PublicKeyCredentialCreationOptionsJSON,
-   authenticator: NewAuthenticator,
-): Promise<{ body: api.PrfUpgradeVerifyRequest; emulator: WebAuthnEmulator; prfOutput: Uint8Array }> {
-   const { user } = account;
-   const userCred = base64ToBytes(user.userCred);
-   const emulator = authenticator === 'reused' ? user.emulator : getIsolatedWebAuthnEmulator('hmac-secret-mc');
-   const { attestation, prfOutput } = createCredential(
-      emulator,
-      { ...options, user: { ...options.user, id: createHandle(user.userId, userCred) } },
-      true,
-   );
-
-   const recoveryTimestamp = String(Date.now());
-   const body = api.makePrfUpgradeVerifyRequest(attestation as api.RegistrationFields, {
-      challenge: options.challenge,
-      passkeyUserCredEnc: await prfEncrypt(userCred.slice(0), prfOutput.slice(0), user.userId),
-      recoveryUserCredEnc: await prfEncrypt(userCred.slice(0), user.recoverySecret.slice(0), user.userId),
-      recoveryTimestamp,
-      recoverySignature: api.createPrfUpgradeRecoveryProof(
-         user.recoverySecret,
-         user.userId,
-         recoveryTimestamp,
-         options.challenge,
-         api.getUserCredPubKey(userCred),
-      ),
-   });
-   return { body, emulator, prfOutput };
+function postNewPasskeyVerify(account: Account, body: api.PrfUpgradeVerifyRequest) {
+   return postPasskeyVerify(account.user, body, account.user.csrf, account.user.cookie, '/v1/prfupgrade/verify');
 }
 
-async function doPrfUpgrade(account: Account, authenticator: NewAuthenticator): Promise<void> {
-   const optionsRes = await getUpgradeOptions(account);
-   expect(optionsRes.status).toBe(200);
+async function doPrfUpgrade(
+   account: Account,
+   { authenticator = 'reused', passkey }: { authenticator?: NewAuthenticator; passkey?: PrfUpgradePasskey } = {},
+): Promise<void> {
+   let newPasskey = passkey;
+   if (!newPasskey) {
+      const optionsRes = await getUpgradeOptions(account);
+      expect(optionsRes.status).toBe(200);
+      const recoveryPubKey = api.getRecoveryPubKey(account.user.recoverySecret);
+      expect(optionsRes.data.recoveryKeyId).toBe(api.getRecoveryKeyId(recoveryPubKey));
+      const emulator =
+         authenticator === 'reused' ? account.user.emulator : getIsolatedWebAuthnEmulator('hmac-secret-mc');
+      newPasskey = await createPrfUpgradePasskey(account.user, optionsRes.data, emulator);
+   }
 
-   const { body, emulator, prfOutput } = await createPrfPasskey(account, optionsRes.data, authenticator);
-   const verifyRes = await postPasskeyVerify(
-      account.user,
-      body,
-      account.user.csrf,
-      account.user.cookie,
-      '/v1/prfupgrade/verify',
-   );
-   expect(verifyRes.status).toBe(200);
-   expect(verifyRes.data.prf).toBe(true);
-   expect(verifyRes.data.pkId).toBe(body.id);
-   expect(verifyRes.data.userCred).toBeUndefined();
-   expect(verifyRes.cookie).toBeTruthy();
+   const { body, emulator, prfOutput } = newPasskey;
+   const res = await postNewPasskeyVerify(account, body);
+   expect(res.status).toBe(200);
+   expect(res.data.prf).toBe(true);
+   expect(res.data.pkId).toBe(body.id);
+   expect(res.data.userCred).toBeUndefined();
+   expect(res.cookie).toBeTruthy();
 
    account.user = {
       ...account.user,
       prf: true,
       credId: body.id,
-      cookie: verifyRes.cookie,
-      csrf: verifyRes.data.csrf,
+      cookie: res.cookie,
+      csrf: res.data.csrf,
       emulator,
       passkeyUserCredEnc: body.passkeyUserCredEnc,
       prfOutput,
    };
-   account.credIds = [body.id];
+}
+
+// A "none" attestation has no signature, so the credential id in its authenticator data can be
+// replaced with another of the same length
+function withCredentialId(body: api.PrfUpgradeVerifyRequest, credId: string): api.PrfUpgradeVerifyRequest {
+   const attestation = Buffer.from(base64ToBytes(body.response.attestationObject));
+   const fromId = base64ToBytes(body.id);
+   const toId = base64ToBytes(credId);
+   expect(toId.length).toBe(fromId.length);
+
+   const offset = attestation.indexOf(fromId);
+   expect(offset).toBeGreaterThan(0);
+   attestation.set(toId, offset);
+   return {
+      ...body,
+      id: credId,
+      rawId: credId,
+      response: { ...body.response, attestationObject: bytesToBase64(attestation) },
+   };
 }
 
 // Sends the user id as the passkey's handle, as the browser does. credId selects the passkey,
@@ -207,7 +192,7 @@ describe('PRF upgrade of a no-PRF account', () => {
       if (current) {
          const account = current;
          current = undefined;
-         await deleteAccount(account);
+         await deleteAllPasskeys(account.user);
       }
       setSessionSigner(undefined);
    });
@@ -221,7 +206,7 @@ describe('PRF upgrade of a no-PRF account', () => {
       it('leaves only the new passkey, which signs in as PRF', async () => {
          const account = await registerUpgradable(start.handle);
          await replaceWords(account);
-         await doPrfUpgrade(account, start.authenticator);
+         await doPrfUpgrade(account, { authenticator: start.authenticator });
          await expectListed(account, [account.user.credId]);
 
          await expectPrfSignIn(account);
@@ -235,7 +220,7 @@ describe('PRF upgrade of a no-PRF account', () => {
          expect(before.verifyRes.status).toBe(200);
 
          await replaceWords(account);
-         await doPrfUpgrade(account, start.authenticator);
+         await doPrfUpgrade(account, { authenticator: start.authenticator });
          if (start.handle === 'tagged' && start.authenticator === 'reused') {
             // The new passkey has the starting passkey's handle, so the authenticator holds only the new one
             await expect(signIn(account, emulator, credId)).rejects.toMatchObject({ name: 'NotAllowedError' });
@@ -256,12 +241,12 @@ describe('PRF upgrade of a no-PRF account', () => {
          // upgrade then ends without sending its verify.
          const firstOptions = await getUpgradeOptions(account);
          expect(firstOptions.status).toBe(200);
-         await createPrfPasskey(account, firstOptions.data, 'reused');
+         await createPrfUpgradePasskey(account.user, firstOptions.data, emulator);
          await expect(signIn(account, emulator, credId)).rejects.toMatchObject({ name: 'NotAllowedError' });
 
          // The restarted upgrade runs from scratch in the same session, with new options and another
          // new passkey
-         await doPrfUpgrade(account, 'reused');
+         await doPrfUpgrade(account);
          await expectListed(account, [account.user.credId]);
          await expectPrfSignIn(account);
       });
@@ -272,28 +257,110 @@ describe('PRF upgrade of a no-PRF account', () => {
          const account = await registerUpgradable('untagged');
          const replacedSecret = account.user.recoverySecret;
          await replaceWords(account);
-         await doPrfUpgrade(account, 'reused');
+         await doPrfUpgrade(account);
 
          const stale = await postJson('/v1/recover3', recover3Body(account.user, { secret: replacedSecret }), {}, '');
          expect(stale.status).toBe(401);
 
          await recoverAccount3(account.user, { keepSession: true });
-         account.credIds = [account.user.credId];
          await expectListed(account, [account.user.credId]);
       });
 
       it('upgrades an account that holds the most passkeys allowed', async () => {
          const account = await registerUpgradable('untagged');
          const { user } = account;
-         while (account.credIds.length < api.MAX_PASSKEYS) {
-            account.credIds.push(await addPasskey(user, user.csrf, user.cookie));
+         for (let count = 1; count < api.MAX_PASSKEYS; count++) {
+            await addPasskey(user, user.csrf, user.cookie);
          }
          const addOptions = await getJson('/v1/passkeys/options', { 'x-csrf-token': user.csrf }, user.cookie);
          expect(addOptions.status).toBe(400);
 
          await replaceWords(account);
-         await doPrfUpgrade(account, 'reused');
+         await doPrfUpgrade(account);
          await expectListed(account, [account.user.credId]);
+      });
+   });
+
+   describe('rejections', () => {
+      it('ends the earlier session and refuses another upgrade', async () => {
+         const account = await registerUpgradable('untagged');
+         await replaceWords(account);
+         const optionsRes = await getUpgradeOptions(account);
+         expect(optionsRes.status).toBe(200);
+         const unsent = await createPrfUpgradePasskey(account.user, optionsRes.data, account.user.emulator);
+         const { cookie, csrf } = account.user;
+         await doPrfUpgrade(account);
+
+         const earlier = await getJson('/v1/prfupgrade/options', { 'x-csrf-token': csrf }, cookie);
+         expect(earlier.status).toBe(401);
+         const options = await getUpgradeOptions(account);
+         expect(options.status).toBe(400);
+         const another = await postNewPasskeyVerify(account, unsent.body);
+         expect(another.status).toBe(400);
+         await expectListed(account, [account.user.credId]);
+      });
+
+      it('refuses the replaced recovery words or a bad ciphertext, and the challenge stays usable', async () => {
+         const account = await registerUpgradable('untagged');
+         const replacedSecret = account.user.recoverySecret;
+         await replaceWords(account);
+         const optionsRes = await getUpgradeOptions(account);
+         expect(optionsRes.status).toBe(200);
+         const passkey = await createPrfUpgradePasskey(account.user, optionsRes.data, account.user.emulator);
+         const { body } = passkey;
+
+         const replacedWordsProof = api.createPrfUpgradeRecoveryProof(
+            replacedSecret,
+            account.user.userId,
+            body.recoveryTimestamp,
+            body.challenge,
+            api.getUserCredPubKey(base64ToBytes(account.user.userCred)),
+         );
+         const rejected = [
+            { ...body, recoverySignature: replacedWordsProof },
+            { ...body, passkeyUserCredEnc: 'not b64 $$$' },
+            { ...body, recoveryUserCredEnc: bytesToBase64(getRandom(USERCRED_ENC_MIN_BYTES - 1)) },
+         ];
+         for (const bad of rejected) {
+            const res = await postNewPasskeyVerify(account, bad);
+            expect(res.status).toBe(400);
+         }
+
+         await doPrfUpgrade(account, { passkey });
+      });
+
+      it('refuses a challenge issued before the recovery words were replaced again', async () => {
+         const account = await registerUpgradable('untagged');
+         await replaceWords(account);
+         const staleOptions = await getUpgradeOptions(account);
+         expect(staleOptions.status).toBe(200);
+         await replaceWords(account);
+         const stalePasskey = await createPrfUpgradePasskey(account.user, staleOptions.data, account.user.emulator);
+         const refused = await postNewPasskeyVerify(account, stalePasskey.body);
+         expect(refused.status).toBe(400);
+
+         const optionsRes = await getUpgradeOptions(account);
+         expect(optionsRes.status).toBe(200);
+         const passkey = await createPrfUpgradePasskey(account.user, optionsRes.data, account.user.emulator);
+         await doPrfUpgrade(account, { passkey });
+      });
+
+      it('refuses a new passkey whose id equals one of the account passkeys, and leaves the account unchanged', async () => {
+         const account = await registerUpgradable('untagged');
+         await replaceWords(account);
+         const firstOptions = await getUpgradeOptions(account);
+         expect(firstOptions.status).toBe(200);
+         const first = await createPrfUpgradePasskey(account.user, firstOptions.data, account.user.emulator);
+         const duplicateBody = withCredentialId(first.body, account.user.credId);
+         const refused = await postNewPasskeyVerify(account, duplicateBody);
+         expect(refused.status).toBe(400);
+         await expectListed(account, [account.user.credId]);
+
+         const optionsRes = await getUpgradeOptions(account);
+         expect(optionsRes.status).toBe(200);
+         const passkey = await createPrfUpgradePasskey(account.user, optionsRes.data, account.user.emulator);
+         const sameIdBody = withCredentialId(passkey.body, passkey.body.id);
+         await doPrfUpgrade(account, { passkey: { ...passkey, body: sameIdBody } });
       });
    });
 });
