@@ -1,5 +1,15 @@
 # CHANGELOG.md
 
+## 8.0.9 (TBD)
+
+#### Changes
+
+#### Security
+
+- ensure cached values are cleared after specific errors [thanks to NovaCraft Studio (@z121245017-ai)]
+- browser memory scrubbing after failed loop decryption [thanks to NovaCraft Studio (@z121245017-ai)]
+- updated packages
+
 ## 8.0.8 (2026-12-14)
 
 #### Changes

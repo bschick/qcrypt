@@ -54,9 +54,9 @@ Thanks to the following security researchers:
 | Researcher                                                          | Bounties |
 | ------------------------------------------------------------------- | -------- |
 | Rajat Shukla (@rajat4722)                                           | 9        |
+| NovaCraft Studio (@z121245017-ai)                                   | 3        |
 | Blake Prins (@prins1bap-ui)                                         | 3        |
 | destro4evr                                                          | 3        |
-| NovaCraft Studio (@z121245017-ai)                                   | 2        |
 | CapsenR                                                             | 2        |
 | The one (@startebessa12000-blip)                                    | 1        |
 | Aakash (@aaka3h)                                                    | 1        |
