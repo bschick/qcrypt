@@ -243,6 +243,22 @@ describe('apifetch', () => {
       expect(errorLogout).not.toHaveBeenCalled();
    });
 
+   it('a declined 401 rejects without calling errorLogout', async () => {
+      const errorLogout = vi.fn();
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 401, text: async () => 'unauthorized' });
+      await expect(
+         plainFetch({ method: 'GET', resource: 'user', errorLogout, acceptResponse: () => true }),
+      ).rejects.toThrow(Error);
+      expect(errorLogout).toHaveBeenCalledExactlyOnceWith(false);
+
+      errorLogout.mockClear();
+      fetchMock.mockResolvedValueOnce({ ok: false, status: 401, text: async () => 'unauthorized' });
+      await expect(
+         plainFetch({ method: 'GET', resource: 'user', errorLogout, acceptResponse: () => false }),
+      ).rejects.toThrow(Error);
+      expect(errorLogout).not.toHaveBeenCalled();
+   });
+
    it('rejects a 409 response with ConflictError and other errors without it', async () => {
       fetchMock.mockResolvedValueOnce({ ok: false, status: 500, text: async () => 'server error' });
       await expect(plainFetch({ method: 'GET', resource: 'user' })).rejects.not.toBeInstanceOf(ConflictError);

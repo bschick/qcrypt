@@ -783,6 +783,57 @@ describe('AuthenticatorService', () => {
          expect(service.hasRecoveryWords()).toBe(true);
       });
 
+      it('keeps no recovery words when a 401 ends the session during a replacement', async () => {
+         fetchMock.mockImplementation((url: URL) =>
+            url.pathname.endsWith('/recover3/key')
+               ? { ok: false, status: 401, text: async () => 'unauthorized' }
+               : { ok: true, json: async () => sessionResponse },
+         );
+
+         await expect(service.changeRecoveryWords()).rejects.toThrow(Error);
+         expect(service.hasSession()).toBe(false);
+         expect(service.hasRecoveryWords()).toBe(false);
+      });
+
+      it('sends no retry and keeps no recovery words after another user signs in', async () => {
+         const otherUserId = bytesToBase64(getRandom(cc.USERID_BYTES));
+         const otherPkId = bytesToBase64(getRandom(cc.PKID_MIN_BYTES));
+         const otherCred = getRandom(cc.USERCRED_BYTES);
+         const otherSession = {
+            ...withPasskeys(otherPkId),
+            userId: otherUserId,
+            pkId: otherPkId,
+            userCred: bytesToBase64(otherCred),
+         };
+         let otherSignIn: Promise<unknown> | undefined;
+         fetchMock.mockImplementation((url: URL) => {
+            if (url.pathname.endsWith('/recover3/key') && !otherSignIn) {
+               // The first replacement is lost, and another user signs in on this tab before the retry
+               service.forgetUser(false);
+               // @ts-expect-error — exercising private path
+               otherSignIn = service._loginUser(otherSession, otherCred, { userId: otherUserId, pkId: otherPkId });
+               throw new Error('fetch error');
+            }
+            return { ok: true, json: async () => sessionResponse };
+         });
+
+         await expect(service.changeRecoveryWords()).rejects.toThrow(Error);
+         await otherSignIn;
+         expect(service.userId).toBe(otherUserId);
+         expect(service.hasRecoveryWords()).toBe(false);
+         expect(sentRecoveryKeyBodies()).toHaveLength(1);
+      });
+
+      it('clears recovery words kept from an earlier session at sign-in', async () => {
+         mockRotation();
+         await expect(service.changeRecoveryWords()).resolves.toEqual('match');
+         expect(service.hasRecoveryWords()).toBe(true);
+
+         // @ts-expect-error — exercising private path
+         await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+         expect(service.hasRecoveryWords()).toBe(false);
+      });
+
       it('detects a recovery pattern whose tag does not match the account', async () => {
          mockRotation();
          await expect(service.changeRecoveryWords()).resolves.toEqual('match');
@@ -1112,6 +1163,29 @@ describe('AuthenticatorService', () => {
          await expect(service.reauthenticate()).rejects.toThrow();
          expect(service.halted).toBe(true);
          expect(prfKey.every((byte) => byte === 0)).toBe(true);
+      });
+
+      it('signs out when reauthentication fails after the server accepts it', async () => {
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () =>
+               url.pathname.endsWith('/auth/options')
+                  ? { challenge: bytesToBase64(getRandom(api.CHALLENGE_BYTES)) }
+                  : sessionResponse,
+         }));
+         const getSpy = vi.spyOn(navigator.credentials, 'get').mockResolvedValue(assertionForUser());
+
+         await service.createSession();
+         await service.reauthenticate();
+         expect(service.hasSession()).toBe(true);
+
+         getSpy.mockRejectedValueOnce(new Error('cancelled'));
+         await expect(service.reauthenticate()).rejects.toThrow(Error);
+         expect(service.hasSession()).toBe(true);
+
+         vi.spyOn(TestBed.inject(KeystoreService), 'create').mockRejectedValue(new Error('keystore unavailable'));
+         await expect(service.reauthenticate()).rejects.toThrow(Error);
+         expect(service.hasSession()).toBe(false);
       });
 
       it('halts when registration verify names a different user', async () => {
@@ -1477,6 +1551,29 @@ describe('AuthenticatorService', () => {
          const words = service.consumeRecoveryWords();
          expect(() => checkRecovery(words, sentUserCred())).not.toThrow();
          expect(() => checkRecovery(words, getRandom(cc.USERCRED_BYTES))).toThrow();
+      });
+
+      it('keeps no recovery words when a new account fails to sign in', async () => {
+         let newUserId = otherUserId();
+         fetchMock.mockImplementation((url: URL) => ({
+            ok: true,
+            json: async () =>
+               url.pathname.endsWith('/reg/options')
+                  ? regOptions(newUserId)
+                  : { ...sessionResponse, userId: newUserId },
+         }));
+         vi.spyOn(navigator.credentials, 'create').mockResolvedValue(attestation());
+
+         await service.newUser('test-user', async () => 'accept');
+         expect(service.hasRecoveryWords()).toBe(true);
+
+         service.forgetUser(false);
+         newUserId = otherUserId();
+         vi.spyOn(TestBed.inject(KeystoreService), 'create').mockRejectedValue(new Error('keystore unavailable'));
+
+         await expect(service.newUser('test-user', async () => 'accept')).rejects.toThrow(Error);
+         expect(service.hasSession()).toBe(false);
+         expect(service.hasRecoveryWords()).toBe(false);
       });
 
       it('registers an added passkey with a tagged handle', async () => {

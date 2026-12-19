@@ -133,6 +133,7 @@ export class AuthenticatorService {
    private _intervalId: number = 0;
    // sessionState in this tab is only written within this service, so this signal always reflects its current value
    private readonly _sessionState = signal<SessionState | null>(this._loadSessionState());
+   private _sessionGen: number = 0;
    private readonly _csrf = signal<string | undefined>(undefined);
    private _cachedRecoveryWords?: string;
    private _pendingLogout: Promise<LogoutResult> = Promise.resolve('none');
@@ -242,6 +243,12 @@ export class AuthenticatorService {
          sessionStorage.removeItem('sessionstate');
       }
       this._sessionState.set(state);
+      this._sessionGen += 1;
+   }
+
+   private _sessionCheck(): (response?: Response) => boolean {
+      const sessionGen = this._sessionGen;
+      return (_response?: Response) => sessionGen === this._sessionGen && this.potentialSession();
    }
 
    public get halted(): boolean {
@@ -406,7 +413,7 @@ export class AuthenticatorService {
       // session may come from the relay and is not yet in sessionStorage, so decrypt its
       // userCredEnc directly rather than through getUserCred
       const serverLoginUserInfo = await nonceFetch<api.LoginUserInfoResponse>(
-         { method: 'GET', resource: 'session', errorLogout: this._errorLogout },
+         { method: 'GET', resource: 'session', errorLogout: this._errorLogout, acceptResponse: this._sessionCheck() },
          {
             userId: session.userId,
             userCred: await this._decryptUserCredEnc(session.userCredEnc, session.pkId!, session.userId),
@@ -484,13 +491,18 @@ export class AuthenticatorService {
          userCredEnc,
       };
 
-      this._updateLoggedInUser(
-         await nonceFetch<api.UserInfoResponse>(
-            { method: 'PUT', resource: 'recover3/key', bodyJSON: JSON.stringify(body), errorLogout: this._errorLogout },
-            { userId: this.userId, userCred: await this.getUserCred() },
-            this._csrf(),
-         ),
+      const serverUserInfo = await nonceFetch<api.UserInfoResponse>(
+         {
+            method: 'PUT',
+            resource: 'recover3/key',
+            bodyJSON: JSON.stringify(body),
+            errorLogout: this._errorLogout,
+            acceptResponse: this._sessionCheck(),
+         },
+         { userId: this.userId, userCred: await this.getUserCred() },
+         this._csrf(),
       );
+      this._updateLoggedInUser(serverUserInfo);
 
       // No exception means it committed. This should always 'match' unless we've hit an
       // unexpected condition
@@ -506,6 +518,7 @@ export class AuthenticatorService {
 
       // Force another authentication
       await this.reauthenticate();
+      const sameSession = this._sessionCheck();
 
       const userCred = await this.getUserCred();
       try {
@@ -530,6 +543,9 @@ export class AuthenticatorService {
 
                // The first attempt may still be running on the server, so pause before repeating it
                await new Promise((resolve) => setTimeout(resolve, RECOVERY_RETRY_DELAY_MS));
+               if (!sameSession()) {
+                  throw err;
+               }
                try {
                   state = await this._putRecoveryKey(recoverySecret, recoveryPubKey, userCredEnc);
                } catch (retryErr) {
@@ -539,6 +555,10 @@ export class AuthenticatorService {
                      throw retryErr;
                   }
                }
+            }
+
+            if (!sameSession()) {
+               throw new Error('session changed');
             }
 
             // Stored to present to the user
@@ -603,15 +623,21 @@ export class AuthenticatorService {
       const sessionUserId = this.userId;
       const { serverLoginUserInfo, prfKey, userHandle, expected } = await this._createSessionImpl(sessionUserId, true);
 
-      if (expected.userId !== sessionUserId) {
-         if (prfKey) {
-            prfKey.fill(0);
+      try {
+         if (expected.userId !== sessionUserId) {
+            if (prfKey) {
+               prfKey.fill(0);
+            }
+            this._halt(`user id mismatch for session ${sessionUserId}`);
          }
-         this._halt(`user id mismatch for session ${sessionUserId}`);
-      }
 
-      const userCred = await this._resolveUserCred(serverLoginUserInfo, prfKey, userHandle, expected);
-      return await this._loginUser(serverLoginUserInfo, userCred, expected);
+         const userCred = await this._resolveUserCred(serverLoginUserInfo, prfKey, userHandle, expected);
+         return await this._loginUser(serverLoginUserInfo, userCred, expected);
+      } catch (err) {
+         // Server created a new session but local setup failed. Log out since we have no session
+         this.logout(false);
+         throw err;
+      }
    }
 
    on(events: AuthEvent[]): Observable<AuthEventData> {
@@ -676,6 +702,7 @@ export class AuthenticatorService {
       userCred: Uint8Array<ArrayBuffer>,
       expected: Pick<VerifiedUserInfo, 'userId' | 'pkId'>,
    ): Promise<VerifiedUserInfo> {
+      this._cachedRecoveryWords = undefined;
       try {
          this._requireVerified(serverLogin, expected);
          if (userCred?.byteLength !== cc.USERCRED_BYTES) {
@@ -837,17 +864,14 @@ export class AuthenticatorService {
       // must use new peer session state to access userCred and GET the session csrf
       // from the server
       const serverLoginUserInfo = await nonceFetch<api.LoginUserInfoResponse>(
-         { method: 'GET', resource: 'session', errorLogout: this._errorLogout },
+         { method: 'GET', resource: 'session', errorLogout: this._errorLogout, acceptResponse: this._sessionCheck() },
          {
             userId,
             userCred: await this._decryptUserCredEnc(msg.userCredEnc, msg.pkId, userId),
          },
          undefined,
       );
-      if (!this.hasSession()) {
-         // This tab could have signed out while the GET session call above was in flight
-         throw new Error('signed out during peer adoption');
-      } else if (!serverLoginUserInfo?.verified) {
+      if (!serverLoginUserInfo?.verified) {
          this.logout(false);
       } else if (serverLoginUserInfo.userId === userId && serverLoginUserInfo.pkId !== msg.pkId) {
          // The GET session call above may return a different pkId if another login occurred.
@@ -987,11 +1011,7 @@ export class AuthenticatorService {
          const userId = this.userId;
          this._pendingLogout = this.getUserCred()
             .then((userCred) =>
-               nonceFetch<string>(
-                  { method: 'DELETE', resource: 'session', errorLogout: this._errorLogout },
-                  { userId, userCred },
-                  csrf,
-               ),
+               nonceFetch<string>({ method: 'DELETE', resource: 'session' }, { userId, userCred }, csrf),
             )
             .then<LogoutResult>(() => 'success')
             .catch<LogoutResult>(() => 'error');
@@ -1065,6 +1085,7 @@ export class AuthenticatorService {
             resourceId: credentialId,
             bodyJSON: JSON.stringify(patchPasskeyRequest),
             errorLogout: this._errorLogout,
+            acceptResponse: this._sessionCheck(),
          },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
@@ -1097,6 +1118,7 @@ export class AuthenticatorService {
             resource: 'user',
             bodyJSON: JSON.stringify(patchUserRequest),
             errorLogout: this._errorLogout,
+            acceptResponse: this._sessionCheck(),
          },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
@@ -1163,6 +1185,7 @@ export class AuthenticatorService {
             resourceId: credentialId,
             params: `last=${expectLast}`,
             errorLogout: this._errorLogout,
+            acceptResponse: this._sessionCheck(),
          },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
@@ -1199,7 +1222,7 @@ export class AuthenticatorService {
       }
 
       const serverUserInfo = await nonceFetch<api.UserInfoResponse>(
-         { method: 'GET', resource: 'user', errorLogout: this._errorLogout },
+         { method: 'GET', resource: 'user', errorLogout: this._errorLogout, acceptResponse: this._sessionCheck() },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
       );
@@ -1217,7 +1240,13 @@ export class AuthenticatorService {
       }
 
       const invitableInfo = await nonceFetch<api.InvitableInfoResponse>(
-         { method: 'GET', resource: 'invitables', resourceId: invitableId, errorLogout: this._errorLogout },
+         {
+            method: 'GET',
+            resource: 'invitables',
+            resourceId: invitableId,
+            errorLogout: this._errorLogout,
+            acceptResponse: this._sessionCheck(),
+         },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
       );
@@ -1563,8 +1592,9 @@ export class AuthenticatorService {
                }
             }
 
+            const userInfo = await this._loginUser(serverLoginUserInfo, userCred, expected);
             this._cachedRecoveryWords = recoveryInfo.recoveryWords;
-            return await this._loginUser(serverLoginUserInfo, userCred, expected);
+            return userInfo;
          } finally {
             userCred.fill(0);
             if (secret) {
@@ -1579,8 +1609,9 @@ export class AuthenticatorService {
          throw new Error('no active user');
       }
 
+      const sameSession = this._sessionCheck();
       const regOptions = await nonceFetch<api.RegOptionsResponse>(
-         { method: 'GET', resource: 'passkeys/options', errorLogout: this._errorLogout },
+         { method: 'GET', resource: 'passkeys/options', errorLogout: this._errorLogout, acceptResponse: sameSession },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
       );
@@ -1617,6 +1648,10 @@ export class AuthenticatorService {
          }
       }
 
+      if (!sameSession()) {
+         throw new Error('session changed');
+      }
+
       const body = api.makeAddVerifyRequest(regResponse, { challenge: regOptions.challenge, passkeyUserCredEnc });
       let serverLoginUserInfo: api.LoginUserInfoResponse;
       try {
@@ -1626,6 +1661,7 @@ export class AuthenticatorService {
                resource: 'passkeys/verify',
                bodyJSON: JSON.stringify(body),
                errorLogout: this._errorLogout,
+               acceptResponse: sameSession,
             },
             { userId: this.userId, userCred: await this.getUserCred(), challenge: body.challenge },
             this._csrf(),

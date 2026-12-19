@@ -28,6 +28,7 @@ const baseUrl = environment.apiHost;
 
 export type ApiRequest = {
    errorLogout?: (global: boolean) => void;
+   acceptResponse?: (response: Response) => boolean;
 } & (
    | {
         method: 'GET' | 'DELETE';
@@ -167,15 +168,20 @@ async function _doFetch<T>(request: ApiRequest, requestInfo: RequestInfo): Promi
       throw new Error(`fetch error: ${url}`);
    }
 
+   const content = response.ok ? await response.json() : await response.text();
+   if (request.acceptResponse && !request.acceptResponse(response)) {
+      throw new Error(`response not accepted: ${url}`);
+   }
+
    if (!response.ok) {
       if (response.status === 401 && request.errorLogout) {
          // currently 401 only comes back when auth failed, so logout if
          // provided. pass false to avoid fetch loop
          request.errorLogout(false);
       }
-      const message = `response error: ${await response.text()}`;
+      const message = `response error: ${content}`;
       throw response.status === 409 ? new ConflictError(message) : new Error(message);
    }
 
-   return response.json() as T;
+   return content as T;
 }
