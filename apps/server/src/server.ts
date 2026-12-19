@@ -768,9 +768,18 @@ async function _verifyRegResponse(
       throw new ParamError('invalid passkey userCred ciphertext');
    }
 
-   const transports = passkeyVerifyRequest.response.transports;
+   const { response } = passkeyVerifyRequest;
+   if (typeof response !== 'object' || !response) {
+      throw new ParamError('invalid response');
+   }
+
+   const transports = response.transports;
    if (transports) {
-      if (transports.length > TRANSPORT_MAX_COUNT || !transports.every((tport) => TRANSPORT_PATTERN.test(tport))) {
+      if (
+         !Array.isArray(transports) ||
+         transports.length > TRANSPORT_MAX_COUNT ||
+         !transports.every((tport) => TRANSPORT_PATTERN.test(tport))
+      ) {
          throw new ParamError('invalid transports');
       }
    }
