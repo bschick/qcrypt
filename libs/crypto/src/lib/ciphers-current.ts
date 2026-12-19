@@ -90,6 +90,8 @@ export abstract class Ciphers {
 
    public errorState() {
       this._state = CipherState.Error;
+      // Cancel before _purge releases the lock, so an upstream cipher also purges its keys
+      this._reader.cancel();
       this._purge();
    }
 

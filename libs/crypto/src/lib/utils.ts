@@ -246,6 +246,10 @@ export class BYOBStreamReader {
       this._reader.releaseLock();
    }
 
+   cancel() {
+      this._reader.cancel().catch(() => undefined);
+   }
+
    // Use when the reader cannot accept less then the size of output (or stream done)
    async readFill(buffer: ArrayBuffer): Promise<[data: Uint8Array<ArrayBuffer>, done: boolean]> {
       try {

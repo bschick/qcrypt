@@ -121,7 +121,12 @@ async function _encryptStreamImpl(
       });
 
       if (lp < econtext.algs.length) {
-         return await _encryptStreamImpl(cipherStream, keyProvider, econtext, lp + 1, onDone);
+         try {
+            return await _encryptStreamImpl(cipherStream, keyProvider, econtext, lp + 1, onDone);
+         } catch (err) {
+            encipher.errorState();
+            throw err;
+         }
       }
 
       return cipherStream;
