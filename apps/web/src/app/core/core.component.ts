@@ -124,6 +124,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    private readonly _router = inject(Router);
 
    private _clearFile?: File;
+   private _enforcedClears = 0;
    protected readonly cipherFile = signal<File | undefined>(undefined);
    private readonly _useFilePicker = browserSupportsFilePickers();
    private readonly _useByteStream = browserSupportsBytesStream();
@@ -254,6 +255,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          if (this._authSvc.halted) {
             this._dialog.closeAll();
          }
+         this._enforcedClears += 1;
          this.privacyClear();
          this.onClearCipher();
          if (data.event === AuthEvent.Logout) {
@@ -342,6 +344,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
    protected visibilitychange() {
       if (document.hidden && this.options().visClear) {
+         this._enforcedClears += 1;
          this.privacyClear();
       }
    }
@@ -734,6 +737,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
       this._authSvc.activity();
       this.onClearClear();
+      const clears = this._enforcedClears;
 
       try {
          const [cipherStream, size] = await this._getCipherStream();
@@ -747,7 +751,12 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
          const clearStream = await this._makeClearStream(cipherStream);
          if (clearStream) {
-            this._showClearTextAndTime(await readStreamAll(clearStream, true));
+            const clearText = await readStreamAll(clearStream, true);
+            // A sign out or hidden tab already cleared the page, so don't put clear text back on it
+            if (clears !== this._enforcedClears) {
+               throw new ProcessCancelled();
+            }
+            this._showClearTextAndTime(clearText);
             this.toastMessage('Data decrypted');
          }
       } catch (something) {
