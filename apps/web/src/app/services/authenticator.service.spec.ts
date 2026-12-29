@@ -285,6 +285,26 @@ describe('AuthenticatorService', () => {
       expect(signals.signalAllAcceptedCredentials).not.toHaveBeenCalled();
    });
 
+   it('tab refresh stays signed out when another tab signs out while it loads', async () => {
+      primeLocalStorage();
+
+      // @ts-expect-error — exercising private path
+      await service._loginUser(sessionResponse, base64ToBytes(userCred), { userId, pkId });
+      const { version } = JSON.parse(sessionStorage.getItem('sessionstate')!);
+      const events: AuthEvent[] = [];
+      service.on([AuthEvent.Logout]).subscribe((ed) => events.push(ed.event));
+
+      await service._restoreSession(loadCrypto);
+      expect(service.hasSession()).toBe(true);
+
+      const signOutWhileLoading = async () => {
+         peerResponder.sendLogout({ pkId, version });
+         await vi.waitFor(() => expect(events).toEqual([AuthEvent.Logout]), { timeout: 5000 });
+      };
+      await expect(service._restoreSession(signOutWhileLoading)).rejects.toThrow(Error);
+      expect(service.hasSession()).toBe(false);
+   });
+
    it('full login then relay login, restore session succeeds', async () => {
       primeLocalStorage();
 
@@ -824,6 +844,22 @@ describe('AuthenticatorService', () => {
          expect(sentRecoveryKeyBodies()).toHaveLength(1);
       });
 
+      it('keeps new recovery words after a passkey switch', async () => {
+         const otherPkId = bytesToBase64(getRandom(cc.PKID_MIN_BYTES));
+         const otherSession = { ...withPasskeys(pkId, otherPkId), pkId: otherPkId };
+         mockRotation();
+         const reply = fetchMock.getMockImplementation() as typeof fetch;
+         fetchMock.mockImplementationOnce(async (url: URL, init: RequestInit) => {
+            // @ts-expect-error — exercising private path
+            await service._loginUser(otherSession, base64ToBytes(userCred), { userId, pkId: otherPkId });
+            return reply(url, init);
+         });
+
+         await expect(service.changeRecoveryWords()).resolves.toEqual('match');
+         expect(service.isCurrentPk(otherPkId)).toBe(true);
+         expect(service.hasRecoveryWords()).toBe(true);
+      });
+
       it('clears recovery words kept from an earlier session at sign-in', async () => {
          mockRotation();
          await expect(service.changeRecoveryWords()).resolves.toEqual('match');
@@ -1186,6 +1222,34 @@ describe('AuthenticatorService', () => {
          vi.spyOn(TestBed.inject(KeystoreService), 'create').mockRejectedValue(new Error('keystore unavailable'));
          await expect(service.reauthenticate()).rejects.toThrow(Error);
          expect(service.hasSession()).toBe(false);
+      });
+
+      it('another tab signing out stops a reauthentication before its message arrives', async () => {
+         let signOut = false;
+         fetchMock.mockImplementation((url: URL) => {
+            if (signOut && url.pathname.endsWith('/auth/verify')) {
+               // Signing out in any tab expires the session in localStorage, which all tabs share
+               localStorage.setItem('sessionexpiry', new Date(Date.now() - 10000).toISOString());
+            }
+            return {
+               ok: true,
+               json: async () =>
+                  url.pathname.endsWith('/auth/options')
+                     ? { challenge: bytesToBase64(getRandom(api.CHALLENGE_BYTES)) }
+                     : sessionResponse,
+            };
+         });
+         vi.spyOn(navigator.credentials, 'get').mockResolvedValue(assertionForUser());
+
+         await service.createSession();
+         await service.reauthenticate();
+         expect(service.hasSession()).toBe(true);
+         const { version } = JSON.parse(sessionStorage.getItem('sessionstate')!);
+
+         signOut = true;
+         await expect(service.reauthenticate()).rejects.toThrow(Error);
+         peerResponder.sendLogout({ pkId, version });
+         await vi.waitFor(() => expect(service.hasSession()).toBe(false), { timeout: 5000 });
       });
 
       it('halts when registration verify names a different user', async () => {
@@ -2495,7 +2559,7 @@ describe('AuthenticatorService', () => {
       });
    });
 
-   describe('conflict responses', () => {
+   describe('account updates', () => {
       let signals: ReturnType<typeof stubSignals>;
       let otherPkId: string;
       let newPkId: string;
@@ -2572,6 +2636,68 @@ describe('AuthenticatorService', () => {
 
          await expect(service.addPasskey()).rejects.not.toBeInstanceOf(ConflictError);
          expect(signals.signalUnknownCredential).not.toHaveBeenCalled();
+      });
+
+      async function switchPasskey(toPkId: string) {
+         const login = { ...withPasskeys(pkId, otherPkId), pkId: toPkId };
+         // @ts-expect-error — exercising private path
+         await service._loginUser(login, base64ToBytes(userCred), { userId, pkId: toPkId });
+      }
+
+      it('stays signed in after a passkey switch', async () => {
+         const renamed = withPasskeys(pkId, otherPkId);
+         renamed.authenticators[1].description = 'renamed passkey';
+         fetchMock.mockImplementationOnce(async () => {
+            await switchPasskey(otherPkId);
+            return { ok: true, json: async () => renamed };
+         });
+         await service.setPasskeyDescription(otherPkId, 'renamed passkey');
+         expect(service.getUserInfo().authenticators[1].description).toBe('renamed passkey');
+         expect(service.isCurrentPk(otherPkId)).toBe(true);
+
+         fetchMock.mockImplementationOnce(async () => {
+            await switchPasskey(pkId);
+            return { ok: false, status: 401, text: async () => 'unauthorized' };
+         });
+         await expect(service.setPasskeyDescription(otherPkId, 'renamed passkey')).rejects.toThrow(Error);
+         expect(service.hasSession()).toBe(true);
+         expect(service.isCurrentPk(pkId)).toBe(true);
+      });
+
+      it('rejects a description change after sign-out or user switch', async () => {
+         const renamed = { ok: true, json: async () => withPasskeys(pkId, otherPkId) };
+         fetchMock.mockResolvedValueOnce(renamed);
+         await service.setPasskeyDescription(otherPkId, 'renamed passkey');
+
+         fetchMock.mockImplementationOnce(async () => {
+            service.logout(false);
+            return renamed;
+         });
+         await expect(service.setPasskeyDescription(otherPkId, 'renamed passkey')).rejects.toThrow(Error);
+         expect(service.hasSession()).toBe(false);
+
+         await switchPasskey(pkId);
+         const otherUserId = bytesToBase64(getRandom(cc.USERID_BYTES));
+         const otherLogin = { ...sessionResponse, userId: otherUserId };
+         fetchMock.mockImplementationOnce(async () => {
+            service.forgetUser(false);
+            // @ts-expect-error — exercising private path
+            await service._loginUser(otherLogin, getRandom(cc.USERCRED_BYTES), { userId: otherUserId, pkId });
+            return renamed;
+         });
+         await expect(service.setPasskeyDescription(otherPkId, 'renamed passkey')).rejects.toThrow(Error);
+         expect(service.userId).toBe(otherUserId);
+         expect(service.hasSession()).toBe(true);
+      });
+
+      it('signs out after deleting the current passkey and switching', async () => {
+         fetchMock.mockImplementationOnce(async () => {
+            await switchPasskey(otherPkId);
+            return { ok: true, json: async () => withPasskeys(otherPkId) };
+         });
+
+         await expect(service.deletePasskey(pkId, false)).resolves.toBe(1);
+         expect(service.hasSession()).toBe(false);
       });
 
       it('keeps the session when a user name or passkey description change conflicts', async () => {

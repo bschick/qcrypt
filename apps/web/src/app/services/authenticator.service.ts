@@ -246,9 +246,21 @@ export class AuthenticatorService {
       this._sessionGen += 1;
    }
 
-   private _sessionCheck(): (response?: Response) => boolean {
+   private _sameSession(firstSession: boolean = false): (response?: Response) => boolean {
       const sessionGen = this._sessionGen;
-      return (_response?: Response) => sessionGen === this._sessionGen && this.potentialSession();
+      return (_response?: Response) => sessionGen === this._sessionGen && (firstSession || this.potentialSession());
+   }
+
+   private _sameUser(): (response?: Response) => boolean {
+      const sameSession = this._sameSession();
+      const userId = this.userId;
+      return (response?: Response) => {
+         // A 401 applies to the session regardless of userId status
+         if (response?.status === 401) {
+            return sameSession();
+         }
+         return this.hasSession() && this.potentialSession() && this.userId === userId;
+      };
    }
 
    public get halted(): boolean {
@@ -381,6 +393,7 @@ export class AuthenticatorService {
          return;
       }
 
+      const sameSession = this._sameSession();
       let session = this._sessionState();
 
       if (!session?.userCredEnc) {
@@ -413,7 +426,7 @@ export class AuthenticatorService {
       // session may come from the relay and is not yet in sessionStorage, so decrypt its
       // userCredEnc directly rather than through getUserCred
       const serverLoginUserInfo = await nonceFetch<api.LoginUserInfoResponse>(
-         { method: 'GET', resource: 'session', errorLogout: this._errorLogout, acceptResponse: this._sessionCheck() },
+         { method: 'GET', resource: 'session', errorLogout: this._errorLogout, acceptResponse: sameSession },
          {
             userId: session.userId,
             userCred: await this._decryptUserCredEnc(session.userCredEnc, session.pkId!, session.userId),
@@ -497,7 +510,7 @@ export class AuthenticatorService {
             resource: 'recover3/key',
             bodyJSON: JSON.stringify(body),
             errorLogout: this._errorLogout,
-            acceptResponse: this._sessionCheck(),
+            acceptResponse: this._sameUser(),
          },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
@@ -518,7 +531,7 @@ export class AuthenticatorService {
 
       // Force another authentication
       await this.reauthenticate();
-      const sameSession = this._sessionCheck();
+      const sameUser = this._sameUser();
 
       const userCred = await this.getUserCred();
       try {
@@ -543,7 +556,7 @@ export class AuthenticatorService {
 
                // The first attempt may still be running on the server, so pause before repeating it
                await new Promise((resolve) => setTimeout(resolve, RECOVERY_RETRY_DELAY_MS));
-               if (!sameSession()) {
+               if (!sameUser()) {
                   throw err;
                }
                try {
@@ -557,7 +570,7 @@ export class AuthenticatorService {
                }
             }
 
-            if (!sameSession()) {
+            if (!sameUser()) {
                throw new Error('session changed');
             }
 
@@ -819,7 +832,10 @@ export class AuthenticatorService {
 
    private _handlePeerLogout(msg: LogoutPayload): void {
       const sessionState = this._sessionState();
-      if (sessionState?.version && msg.version >= sessionState.version) {
+      if (!sessionState?.version) {
+         // No active session, but if a sign-in or restore is in progress this stops it
+         this.clearSession(false);
+      } else if (msg.version >= sessionState.version) {
          this.logout(false);
       }
    }
@@ -864,7 +880,7 @@ export class AuthenticatorService {
       // must use new peer session state to access userCred and GET the session csrf
       // from the server
       const serverLoginUserInfo = await nonceFetch<api.LoginUserInfoResponse>(
-         { method: 'GET', resource: 'session', errorLogout: this._errorLogout, acceptResponse: this._sessionCheck() },
+         { method: 'GET', resource: 'session', errorLogout: this._errorLogout, acceptResponse: this._sameSession() },
          {
             userId,
             userCred: await this._decryptUserCredEnc(msg.userCredEnc, msg.pkId, userId),
@@ -1085,7 +1101,7 @@ export class AuthenticatorService {
             resourceId: credentialId,
             bodyJSON: JSON.stringify(patchPasskeyRequest),
             errorLogout: this._errorLogout,
-            acceptResponse: this._sessionCheck(),
+            acceptResponse: this._sameUser(),
          },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
@@ -1118,7 +1134,7 @@ export class AuthenticatorService {
             resource: 'user',
             bodyJSON: JSON.stringify(patchUserRequest),
             errorLogout: this._errorLogout,
-            acceptResponse: this._sessionCheck(),
+            acceptResponse: this._sameUser(),
          },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
@@ -1185,7 +1201,7 @@ export class AuthenticatorService {
             resourceId: credentialId,
             params: `last=${expectLast}`,
             errorLogout: this._errorLogout,
-            acceptResponse: this._sessionCheck(),
+            acceptResponse: this._sameUser(),
          },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
@@ -1222,7 +1238,7 @@ export class AuthenticatorService {
       }
 
       const serverUserInfo = await nonceFetch<api.UserInfoResponse>(
-         { method: 'GET', resource: 'user', errorLogout: this._errorLogout, acceptResponse: this._sessionCheck() },
+         { method: 'GET', resource: 'user', errorLogout: this._errorLogout, acceptResponse: this._sameUser() },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
       );
@@ -1245,7 +1261,7 @@ export class AuthenticatorService {
             resource: 'invitables',
             resourceId: invitableId,
             errorLogout: this._errorLogout,
-            acceptResponse: this._sessionCheck(),
+            acceptResponse: this._sameUser(),
          },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
@@ -1289,12 +1305,14 @@ export class AuthenticatorService {
       userHandle: string;
       expected: Pick<VerifiedUserInfo, 'userId' | 'pkId'>;
    }> {
+      const sameSession = this._sameSession(!this.hasSession());
       const { verifyBody, prfKey, userHandle } = await this._startAuthentication(userId, requireVerification);
       try {
          const serverLoginUserInfo = await plainFetch<api.LoginUserInfoResponse>({
             method: 'POST',
             resource: 'auth/verify',
             bodyJSON: JSON.stringify(verifyBody),
+            acceptResponse: sameSession,
          });
 
          if (!serverLoginUserInfo) {
@@ -1551,6 +1569,8 @@ export class AuthenticatorService {
                continue;
             }
 
+            // prfEncrypt wipes prfKey
+            const passkeyUserCredEnc = prfKey ? await prfEncrypt(userCred, prfKey, userId) : undefined;
             const recoveryTimestamp = String(Date.now());
             const riders: api.RegVerifyRiders = {
                userId,
@@ -1565,8 +1585,8 @@ export class AuthenticatorService {
                   userCredPubKey,
                ),
             };
-            if (prfKey) {
-               riders.passkeyUserCredEnc = await prfEncrypt(userCred, prfKey, userId);
+            if (passkeyUserCredEnc) {
+               riders.passkeyUserCredEnc = passkeyUserCredEnc;
                riders.recoveryUserCredEnc = await prfEncrypt(userCred, secret, userId);
             } else {
                riders.userCred = bytesToBase64(userCred);
@@ -1609,9 +1629,9 @@ export class AuthenticatorService {
          throw new Error('no active user');
       }
 
-      const sameSession = this._sessionCheck();
+      const sameUser = this._sameUser();
       const regOptions = await nonceFetch<api.RegOptionsResponse>(
-         { method: 'GET', resource: 'passkeys/options', errorLogout: this._errorLogout, acceptResponse: sameSession },
+         { method: 'GET', resource: 'passkeys/options', errorLogout: this._errorLogout, acceptResponse: sameUser },
          { userId: this.userId, userCred: await this.getUserCred() },
          this._csrf(),
       );
@@ -1648,7 +1668,8 @@ export class AuthenticatorService {
          }
       }
 
-      if (!sameSession()) {
+      if (!sameUser()) {
+         this._signalUnknownCredential(regResponse.id);
          throw new Error('session changed');
       }
 
@@ -1661,7 +1682,7 @@ export class AuthenticatorService {
                resource: 'passkeys/verify',
                bodyJSON: JSON.stringify(body),
                errorLogout: this._errorLogout,
-               acceptResponse: sameSession,
+               acceptResponse: sameUser,
             },
             { userId: this.userId, userCred: await this.getUserCred(), challenge: body.challenge },
             this._csrf(),

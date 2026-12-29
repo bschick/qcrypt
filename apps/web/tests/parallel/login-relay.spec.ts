@@ -33,7 +33,7 @@ to assert most of the meaninful actions in this table
 | msg: none                                             |                          |                                |                                     |                                                |                                                                                     |                                               |
 | keystore: no change                                   |                          |                                |                                     |                                                |                                                                                     |                                               |
 +-------------------------------------------------------+--------------------------+--------------------------------+-------------------------------------+------------------------------------------------+-------------------------------------------------------------------------------------+-----------------------------------------------+
-| logout global                                         | no action                | no action                      | no action                           | version >=: logout local                       | version >=: logout local                                                            | (unreachable w/o dropped messages)            |
+| logout global                                         | stop pending sign in     | stop pending sign in           | stop pending sign in                | version >=: logout local                       | version >=: logout local                                                            | (unreachable w/o dropped messages)            |
 | msg: kind, pkid, version                              |                          |                                |                                     | version <: no action                           | version <: no action                                                                | version >=: logout local                      |
 | keystore: no change                                   |                          |                                |                                     |                                                |                                                                                     | version <: no action                          |
 +-------------------------------------------------------+--------------------------+--------------------------------+-------------------------------------+------------------------------------------------+-------------------------------------------------------------------------------------+-----------------------------------------------+
@@ -480,6 +480,42 @@ test.describe('login relay', () => {
       await expect(page1.getByRole('heading', { name: /Quick Crypt Sign In/ })).toBeVisible();
       await page2.waitForTimeout(500);
       await expect(page2.getByRole('button', { name: new RegExp(`Sign in as ${testUser.userName}`) })).toBeVisible();
+   });
+
+   testWithAuth('sign out stops a sign in under way in another tab', async ({ authFixture }) => {
+      const { page: page1 } = authFixture;
+      test.setTimeout(60000);
+
+      const authenticator = authFixture.memAuthenticator();
+      const testUser = await authFixture.createTestUser(authenticator);
+      const page2 = await page1.context().newPage();
+      await page2.goto('/');
+      await expect(page2.getByRole('button', { name: 'Encryption Mode' })).toBeVisible();
+
+      const signInName = new RegExp(`Sign in as ${testUser.userName}`);
+      const signIn1 = page1.getByRole('button', { name: signInName });
+      const signIn2 = page2.getByRole('button', { name: signInName });
+
+      await toggleCredentials(page1);
+      await page1.getByRole('button', { name: /Sign out/ }).click();
+      await expect(signIn2).toBeVisible();
+      await authFixture.passkeyAuth(authenticator, () => signIn1.click(), { page: page1 });
+      await expect(page1.getByRole('button', { name: 'Encryption Mode' })).toBeVisible();
+
+      // page1 signs out after the server accepts page2's sign-in and before page2 gets the reply.
+      await page2.route('**/v1/auth/verify', async (route) => {
+         const response = await route.fetch();
+         await toggleCredentials(page1);
+         await page1.getByRole('button', { name: /Sign out/ }).click();
+         await expect(signIn1).toBeVisible();
+         await route.fulfill({ response });
+      });
+      await authFixture.passkeyAuth(authenticator, () => signIn2.click(), { page: page2 });
+      await expect(page2.getByRole('progressbar')).toBeHidden();
+
+      // The sign-in dialog can also cover a live session, so only a reload proves the session ended.
+      await page2.reload();
+      await expect(signIn2).toBeVisible();
    });
 
    testWithAuth('cold start with no live peer prompts for sign in', async ({ authFixture }) => {
