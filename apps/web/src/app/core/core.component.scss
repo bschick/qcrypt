@@ -55,6 +55,11 @@ SOFTWARE. */
   background-color: #c6dbc6;
 }
 
+.warnBox {
+  @include messageBox();
+  background-color: #dbd6b0;
+}
+
 .spinner {
   position: absolute;
   top: 32%;

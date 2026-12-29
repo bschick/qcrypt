@@ -42,12 +42,13 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatInputModule } from '@angular/material/input';
 import { ErrorStateMatcher } from '@angular/material/core';
 import { AuthenticatorService, AuthEvent, PrfUnsupportedError } from '../services/authenticator.service';
+import { SessionDialogService } from '../services/sessiondialog.service';
 import { ConflictError } from '../services/apifetch';
 import * as api from '@qcrypt/api';
 import { EditableComponent } from '../ui/editable/editable.component';
 import { NoAssistDirective } from '../ui/noassist.directive';
 import { MatTooltipModule } from '@angular/material/tooltip';
-import { MAT_DIALOG_DATA, MatDialog, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
+import { MAT_DIALOG_DATA, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
 import { Router, RouterLink, NavigationStart } from '@angular/router';
 import type { Event as RouterEvent } from '@angular/router';
 import { MatFormField, MatFormFieldModule } from '@angular/material/form-field';
@@ -78,7 +79,7 @@ export type ErrorPart = {
 })
 export class CredentialsComponent implements OnInit {
    protected readonly authSvc = inject(AuthenticatorService);
-   private readonly _dialog = inject(MatDialog);
+   private readonly _sessionDialogs = inject(SessionDialogService);
    private readonly _router = inject(Router);
    private readonly _snackBar = inject(MatSnackBar);
 
@@ -121,7 +122,10 @@ export class CredentialsComponent implements OnInit {
             message.push(part);
          }
       }
-      this.error.set(message);
+      // A request can fail after sign-out, and its error would show in the next session
+      if (this.authSvc.hasSession()) {
+         this.error.set(message);
+      }
    }
 
    private _toastMessage(msg: string): void {
@@ -140,7 +144,7 @@ export class CredentialsComponent implements OnInit {
          pkState = ConfirmDialog.ACTIVE_PK;
       }
 
-      var dialogRef = this._dialog.open(ConfirmDialog, {
+      var dialogRef = this._sessionDialogs.open(ConfirmDialog, {
          data: {
             pkState,
             userName: this.userName(),

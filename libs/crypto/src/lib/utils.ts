@@ -30,7 +30,7 @@ export function setLogErrors(enabled: boolean): void {
 }
 
 export function logError(err: unknown): void {
-   if (logErrors) {
+   if (logErrors && !ProcessCancelled.isProcessCancelled(err)) {
       console.error(err);
    }
 }

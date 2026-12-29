@@ -109,7 +109,9 @@ export class ShowRecoveryComponent implements OnInit, OnDestroy {
       try {
          const userCred = await this.authSvc.getUserCred();
          try {
-            this.sheetUserCred.set(bytesToBase64(userCred));
+            if (this.authSvc.hasSession()) {
+               this.sheetUserCred.set(bytesToBase64(userCred));
+            }
          } finally {
             userCred.fill(0);
          }

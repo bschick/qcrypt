@@ -832,6 +832,8 @@ export type FileAccess = {
    open(select: () => Promise<void>, name: string, data: Uint8Array): Promise<void>;
    // Resolves once the app finishes writing the one file it saves during action, which can be after action returns
    save(action: () => Promise<void>): Promise<Uint8Array<ArrayBuffer>>;
+   // action must return once the app is done with the file. Fails if the app saved any data during action.
+   expectNoSave(action: () => Promise<void>): Promise<void>;
 };
 
 // Playwright cannot drive the File System Access pickers. Without them the app reads files through a file input and
@@ -867,6 +869,18 @@ export async function downloadFileAccess(page: Page): Promise<FileAccess> {
             }, download.url());
          await expect.poll(blobResolves, { message: `${download.suggestedFilename()}: blob URL revoked` }).toBe(false);
          return data;
+      },
+      async expectNoSave(action) {
+         let downloads = 0;
+         const countDownload = () => {
+            downloads += 1;
+         };
+         page.on('download', countDownload);
+         await action();
+         // Playwright reports a download some time after the app starts it, so wait before counting
+         await page.waitForTimeout(1000);
+         page.off('download', countDownload);
+         expect(downloads).toBe(0);
       },
    };
 }
@@ -940,6 +954,20 @@ export async function pickerFileAccess(page: Page): Promise<FileAccess> {
          };
          await expect.poll(savedLength, { message: 'saved file', timeout: 60000 }).toBeGreaterThan(0);
          return new Uint8Array(Buffer.from(base64, 'base64'));
+      },
+      async expectNoSave(action) {
+         const savedCount = await page.evaluate(() => (window as unknown as FakePickerWindow).savedNames.length);
+         await action();
+         // Picking a file creates it empty. Every file picked during action must still be empty.
+         const sizes = await page.evaluate(async (index) => {
+            const saved = await (await navigator.storage.getDirectory()).getDirectoryHandle('saved', { create: true });
+            const fileSizes: number[] = [];
+            for (const name of (window as unknown as FakePickerWindow).savedNames.slice(index)) {
+               fileSizes.push((await (await saved.getFileHandle(name)).getFile()).size);
+            }
+            return fileSizes;
+         }, savedCount);
+         expect(sizes.filter((size) => size > 0)).toEqual([]);
       },
    };
 }

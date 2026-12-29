@@ -77,6 +77,7 @@ import {
    makeTookMsg,
 } from '@qcrypt/crypto';
 import { AuthenticatorService, AuthEvent, type AuthEventData } from '../services/authenticator.service';
+import { SessionDialogService } from '../services/sessiondialog.service';
 import { PasswordDialog, CipherInfoDialog, SigninDialog } from '../ui/dialogs/dialogs';
 import { BubbleDirective } from '../ui/bubble/bubble.directive';
 import { NoAssistDirective } from '../ui/noassist.directive';
@@ -118,6 +119,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    private readonly _r2 = inject(Renderer2);
    private readonly _cdr = inject(ChangeDetectorRef);
    private readonly _dialog = inject(MatDialog);
+   private readonly _sessionDialogs = inject(SessionDialogService);
    private readonly _snackBar = inject(MatSnackBar);
    private readonly _matIconRegistry = inject(MatIconRegistry);
    private readonly _domSanitizer = inject(DomSanitizer);
@@ -135,6 +137,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    private _intervalId = 0;
    private _spinnerAbove = 1500000; // Default since benchmark is async
    private _actionStart = 0;
+   private _sessionAbort = new AbortController();
    private readonly _destroyRef = inject(DestroyRef);
    private _usedPasswords: string[] = [];
    private _cacheTimeout = 0;
@@ -238,6 +241,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    }
 
    ngOnDestroy() {
+      this._sessionAbort.abort(new ProcessCancelled());
       this._clearPassword();
       if (this._signinDialogRef) {
          this._signinDialogRef.close();
@@ -254,6 +258,8 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          if (this._authSvc.halted) {
             this._dialog.closeAll();
          }
+         this._sessionAbort.abort(new ProcessCancelled());
+         this._sessionAbort = new AbortController();
          this.privacyClear();
          this.onClearCipher();
          if (data.event === AuthEvent.Logout) {
@@ -342,7 +348,11 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
    protected visibilitychange() {
       if (document.hidden && this.options().visClear) {
-         this.privacyClear();
+         this._clearPassword();
+         if (this._clearFile || this.clearText()) {
+            this.onClearClear();
+            this._showClearedNote();
+         }
       }
    }
 
@@ -437,7 +447,12 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
       this.onClearClear();
    }
 
-   private async _passwordProvider(cdInfo: CipherDataInfo, encrypting: boolean): Promise<[string, string | undefined]> {
+   private async _passwordProvider(
+      cdInfo: CipherDataInfo,
+      encrypting: boolean,
+      sessionSignal: AbortSignal,
+   ): Promise<[string, string | undefined]> {
+      sessionSignal.throwIfAborted();
       if (cdInfo.ic === undefined) {
          throw new Error('Missing CipherDataInfo iter count');
       }
@@ -475,7 +490,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    private async _askForPassword(cdInfo: CipherDataInfo, encrypting: boolean): Promise<[string, string]> {
       this._clearPassword();
       return new Promise((resolve, reject) => {
-         const dialogRef = this._dialog.open(PasswordDialog, {
+         const dialogRef = this._sessionDialogs.open(PasswordDialog, {
             data: {
                hint: cdInfo.hint,
                encrypting,
@@ -546,6 +561,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          this.bubbleTip2().hide();
       }
 
+      const sessionSignal = this._sessionAbort.signal;
       try {
          if (this.options().loops > 1) {
             // it's confusing to use cached password when looping so
@@ -562,9 +578,10 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
             return;
          }
 
-         const cipherStream = await this._makeCipherStream(clearStream);
+         const cipherStream = await this._makeCipherStream(clearStream, sessionSignal);
          if (cipherStream) {
             const cipherData = await readStreamAll(cipherStream);
+            sessionSignal.throwIfAborted();
             this._showCipherDataAndTime(cipherData);
             this.toastMessage('Congratulations, data encrypted');
             if (!this._welcomed) {
@@ -584,7 +601,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
             this.onClearClear();
          }*/
       } catch (something) {
-         if (!ProcessCancelled.isProcessCancelled(something)) {
+         if (!ProcessCancelled.isProcessCancelled(something) && !sessionSignal.aborted) {
             console.error(something);
             let msg = 'Could not encrypt text';
             if (something instanceof Error) {
@@ -621,6 +638,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          this.bubbleTip2().hide();
       }
 
+      const sessionSignal = this._sessionAbort.signal;
       try {
          let baseName: string;
 
@@ -643,9 +661,10 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          if (this._useFilePicker) {
             const saveFile = await selectWriteableQQFile(baseName);
             const writeable = await saveFile.createWritable();
-            const cipherStream = await this._makeCipherStream(clearStream);
+            const cipherStream = await this._makeCipherStream(clearStream, sessionSignal);
 
             await cipherStream.pipeTo(writeable);
+            sessionSignal.throwIfAborted();
             this._setCipherFile(await saveFile.getFile(), true);
             this.toastMessage('Data encrypted');
          } else {
@@ -655,12 +674,13 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
                   'Your browser does not support files larger than 2 GB. Try Chrome, Firefox, or Edge.',
                );
             } else {
-               const cipherStream = await this._makeCipherStream(clearStream);
+               const cipherStream = await this._makeCipherStream(clearStream, sessionSignal);
 
                // If cipherStream errors, Chromium and Firefox reject blob() with a generic TypeError or DOMException
                // in place of the stream's original error
                const response = new Response(cipherStream);
                const blob = await response.blob();
+               sessionSignal.throwIfAborted();
                this._fileDownload(`${baseName}.qq`, blob);
                this._showCipherFile('Encrypted file will be in your downloads folder', true);
                this.toastMessage('Data encrypted');
@@ -671,7 +691,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          this._welcomed = true;
          localStorage.setItem(`${this._authSvc.userId}welcomed`, 'yup');
       } catch (something) {
-         if (!ProcessCancelled.isProcessCancelled(something)) {
+         if (!ProcessCancelled.isProcessCancelled(something) && !sessionSignal.aborted) {
             console.error(something);
             let msg = 'Could not encrypt text';
             if (something instanceof Error) {
@@ -706,7 +726,10 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    }
 
    // Return value is false if the process was aborted
-   private async _makeCipherStream(clearStream: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
+   private async _makeCipherStream(
+      clearStream: ReadableStream<Uint8Array>,
+      sessionSignal: AbortSignal,
+   ): Promise<ReadableStream<Uint8Array>> {
       const econtext = {
          algs: this.options().algorithms,
          ic: this.options().icount,
@@ -714,9 +737,11 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
       // PWDKeyProvider takes ownershp of userCred
       const keyProvider = new PWDKeyProvider(await this._authSvc.getUserCred(), (cdInfo, encrypting) =>
-         this._passwordProvider(cdInfo, encrypting),
+         this._passwordProvider(cdInfo, encrypting, sessionSignal),
       );
-      return this._cipherSvc.encryptStream(clearStream, keyProvider, econtext);
+      const cipherStream = await this._cipherSvc.encryptStream(clearStream, keyProvider, econtext);
+      // sessionSignal abort ends the returned stream immediately
+      return cipherStream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal: sessionSignal });
    }
 
    protected async onDecrypt(): Promise<void> {
@@ -734,6 +759,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
       this._authSvc.activity();
       this.onClearClear();
+      const sessionSignal = this._sessionAbort.signal;
 
       try {
          const [cipherStream, size] = await this._getCipherStream();
@@ -745,13 +771,19 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
             return;
          }
 
-         const clearStream = await this._makeClearStream(cipherStream);
+         const clearStream = await this._makeClearStream(cipherStream, sessionSignal);
          if (clearStream) {
-            this._showClearTextAndTime(await readStreamAll(clearStream, true));
-            this.toastMessage('Data decrypted');
+            const clearText = await readStreamAll(clearStream, true);
+            sessionSignal.throwIfAborted();
+            if (document.hidden && this.options().visClear) {
+               this._showClearedNote();
+            } else {
+               this._showClearTextAndTime(clearText);
+               this.toastMessage('Data decrypted');
+            }
          }
       } catch (something) {
-         if (!ProcessCancelled.isProcessCancelled(something)) {
+         if (!ProcessCancelled.isProcessCancelled(something) && !sessionSignal.aborted) {
             console.error(something);
             this._clearPassword();
             this._showClearError(
@@ -782,6 +814,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
       this._authSvc.activity();
       this.onClearClear();
+      const sessionSignal = this._sessionAbort.signal;
 
       try {
          let baseName: string;
@@ -816,10 +849,15 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          if (this._useFilePicker) {
             const saveFile = await selectWriteableFile(baseName);
             const writeable = await saveFile.createWritable();
-            const clearStream = await this._makeClearStream(cipherStream);
+            const clearStream = await this._makeClearStream(cipherStream, sessionSignal);
 
             await clearStream.pipeTo(writeable);
-            this._setClearFile(await saveFile.getFile(), true);
+            sessionSignal.throwIfAborted();
+            if (document.hidden && this.options().visClear) {
+               this._showClearedNote();
+            } else {
+               this._setClearFile(await saveFile.getFile(), true);
+            }
             this.toastMessage('Data decrypted');
          } else {
             // This indicates Safari, which also doesn't support > 2G downloads
@@ -828,19 +866,20 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
                   'Your browser does not support files larger than 2 GB. Try Chrome, Firefox, or Edge.',
                );
             } else {
-               const clearStream = await this._makeClearStream(cipherStream);
+               const clearStream = await this._makeClearStream(cipherStream, sessionSignal);
 
                // If clearStream errors, Chromium and Firefox reject blob() with a generic TypeError or DOMException
                // in place of the stream's original error
                const response = new Response(clearStream);
                const blob = await response.blob();
+               sessionSignal.throwIfAborted();
                this._fileDownload(baseName, blob);
                this._showClearFile('Decrypted file will be in your downloads folder', true);
                this.toastMessage('Data decrypted');
             }
          }
       } catch (something) {
-         if (!ProcessCancelled.isProcessCancelled(something)) {
+         if (!ProcessCancelled.isProcessCancelled(something) && !sessionSignal.aborted) {
             console.error(something);
             this._clearPassword();
             this._showClearError(
@@ -883,17 +922,22 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
       return [cipherStream, size];
    }
 
-   private async _makeClearStream(cipherStream: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
+   private async _makeClearStream(
+      cipherStream: ReadableStream<Uint8Array>,
+      sessionSignal: AbortSignal,
+   ): Promise<ReadableStream<Uint8Array>> {
       // PWDKeyProvider takes ownershp of userCred
       const keyProvider = new PWDKeyProvider(await this._authSvc.getUserCred(), (cdInfo, encrypting) =>
-         this._passwordProvider(cdInfo, encrypting),
+         this._passwordProvider(cdInfo, encrypting, sessionSignal),
       );
-      return await this._cipherSvc.decryptStream(cipherStream, keyProvider, (ver) => {
+      const clearStream = await this._cipherSvc.decryptStream(cipherStream, keyProvider, (ver) => {
          const warning = decryptionWarningMessage(ver);
          if (warning) {
             this.clearWarning.set(warning);
          }
       });
+      // sessionSignal abort ends the returned stream immediately
+      return clearStream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), { signal: sessionSignal });
    }
 
    private _showClearError(msg: string, hdr: string | null = null): void {
@@ -903,6 +947,10 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    private _showClearFile(msg: string, took: boolean, hdr: string | null = null): void {
       const label = took ? `File (${makeTookMsg(this._actionStart, Date.now())})` : 'File';
       this._showClearMsg('fileBox', label, msg, hdr);
+   }
+
+   private _showClearedNote(): void {
+      this._showClearMsg('warnBox', 'Hidden', 'Clear text was hidden.');
    }
 
    private _showClearMsg(cls: string, label: string, msg: string, hdr: string | null = null): void {
@@ -1095,16 +1143,20 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    }
 
    protected async onCipherTextInfo(): Promise<void> {
+      const sessionSignal = this._sessionAbort.signal;
       try {
          if (!this._authSvc.hasSession()) {
             throw new Error('User not authenticated, try refreshing this page');
          }
 
          const cdInfo = await this._getCipherDataInfo();
-         this._dialog.open(CipherInfoDialog, { data: cdInfo });
+         sessionSignal.throwIfAborted();
+         this._sessionDialogs.open(CipherInfoDialog, { data: cdInfo });
       } catch (err) {
-         console.error(err);
-         this._dialog.open(CipherInfoDialog, { data: null });
+         if (!ProcessCancelled.isProcessCancelled(err) && !sessionSignal.aborted) {
+            console.error(err);
+            this._sessionDialogs.open(CipherInfoDialog, { data: null });
+         }
       }
    }
 

@@ -114,6 +114,7 @@ export class PasswordDialog implements AfterViewInit, OnDestroy {
    readonly strengthMeter = viewChild(StrengthMeterComponent);
 
    ngAfterViewInit(): void {
+      this._restartCloseTimer();
       if (!this._welcomed) {
          this.bubbleTip().show();
       }
@@ -149,8 +150,11 @@ export class PasswordDialog implements AfterViewInit, OnDestroy {
    }
 
    protected onPasswordChange() {
-      // Don't want to leave an open pwd dialog if, there are characters entered
-      // and not activity for a few minutes minutes, close the dialog
+      this._restartCloseTimer();
+   }
+
+   // Don't leave an idle pwd dialog open. Close it after a few minutes without typing.
+   private _restartCloseTimer() {
       if (this._timerId >= 0) {
          window.clearTimeout(this._timerId);
       }

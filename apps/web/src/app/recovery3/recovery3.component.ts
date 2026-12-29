@@ -20,8 +20,18 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE. */
 
-import { type AfterViewInit, Component, type OnDestroy, type OnInit, Renderer2, inject, signal } from '@angular/core';
+import {
+   afterRenderEffect,
+   Component,
+   type ElementRef,
+   inject,
+   type OnDestroy,
+   type OnInit,
+   signal,
+   viewChild,
+} from '@angular/core';
 import { AuthenticatorService } from '../services/authenticator.service';
+import { SessionDialogService } from '../services/sessiondialog.service';
 import { Router, RouterLink } from '@angular/router';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
@@ -31,7 +41,7 @@ import { MatCardModule } from '@angular/material/card';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { decodeRecovery, validRecoveryWords } from '../services/recoverywords';
-import { MAT_DIALOG_DATA, MatDialog, MatDialogModule } from '@angular/material/dialog';
+import { MAT_DIALOG_DATA, MatDialogModule } from '@angular/material/dialog';
 import { firstValueFrom } from 'rxjs';
 import { NoAssistDirective } from '../ui/noassist.directive';
 
@@ -51,11 +61,10 @@ import { NoAssistDirective } from '../ui/noassist.directive';
       NoAssistDirective,
    ],
 })
-export class Recovery3Component implements OnInit, OnDestroy, AfterViewInit {
-   private readonly _r2 = inject(Renderer2);
+export class Recovery3Component implements OnInit, OnDestroy {
    private readonly _authSvc = inject(AuthenticatorService);
    private readonly _router = inject(Router);
-   private readonly _dialog = inject(MatDialog);
+   private readonly _sessionDialogs = inject(SessionDialogService);
 
    protected readonly error = signal('');
    protected readonly ready = signal(false);
@@ -63,6 +72,12 @@ export class Recovery3Component implements OnInit, OnDestroy, AfterViewInit {
    protected readonly authenticated = signal(false);
    protected readonly currentUserName = signal<string | null>(null);
    protected readonly recoveryWords = signal('');
+   private readonly _wordsArea = viewChild<ElementRef<HTMLTextAreaElement>>('wordsArea');
+
+   constructor() {
+      // Called first with _wordsArea undefined, then once more when ready() renders the textarea
+      afterRenderEffect(() => this._wordsArea()?.nativeElement.focus());
+   }
 
    ngOnInit() {
       const [userId, userName] = this._authSvc.loadKnownUser();
@@ -80,17 +95,6 @@ export class Recovery3Component implements OnInit, OnDestroy, AfterViewInit {
             this.ready.set(true);
             this.showProgress.set(false);
          });
-   }
-
-   ngAfterViewInit(): void {
-      // Make this async to avoid ExpressionChangedAfterItHasBeenCheckedError errors
-      setTimeout(() => {
-         try {
-            this._r2.selectRootElement('#wordsArea').focus();
-         } catch (err) {
-            console.error(err);
-         }
-      }, 0);
    }
 
    ngOnDestroy() {
@@ -156,7 +160,7 @@ export class Recovery3Component implements OnInit, OnDestroy, AfterViewInit {
          return true;
       }
 
-      const dialogRef = this._dialog.open(ConfirmDialog, {
+      const dialogRef = this._sessionDialogs.open(ConfirmDialog, {
          data: { userName: this._authSvc.userName },
       });
       return await firstValueFrom(dialogRef.afterClosed());
