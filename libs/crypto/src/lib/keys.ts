@@ -798,10 +798,12 @@ export class PWDKeyProviderV7 extends BasePWDKeyProvider {
       const pwdBytes = new TextEncoder().encode(pwd);
       const rawMaterial = this._cipherKeyMaterial(pwdBytes);
 
-      const ek = await this._pbkdf2CipherKey(rawMaterial);
-      pwdBytes.fill(0);
-      rawMaterial.fill(0);
-      return ek;
+      try {
+         return await this._pbkdf2CipherKey(rawMaterial);
+      } finally {
+         pwdBytes.fill(0);
+         rawMaterial.fill(0);
+      }
    }
 
    protected override async _genSigningKey(): Promise<Uint8Array<ArrayBuffer>> {
@@ -968,10 +970,12 @@ export class PWDKeyProviderV6 extends BasePWDKeyProvider {
       const pwdBytes = new TextEncoder().encode(pwd);
       const rawMaterial = concatArrays([pwdBytes, this._userCred]);
 
-      const ek = await this._pbkdf2CipherKey(rawMaterial);
-      pwdBytes.fill(0);
-      rawMaterial.fill(0);
-      return ek;
+      try {
+         return await this._pbkdf2CipherKey(rawMaterial);
+      } finally {
+         pwdBytes.fill(0);
+         rawMaterial.fill(0);
+      }
    }
 
    protected override async _genSigningKey(): Promise<Uint8Array<ArrayBuffer>> {
@@ -1059,10 +1063,12 @@ export class PWDKeyProviderLegacy extends BasePWDKeyProvider {
       const pwdBytes = new TextEncoder().encode(pwd);
       const rawMaterial = concatArrays([pwdBytes, this._userCred]);
 
-      const ek = await this._pbkdf2CipherKey(rawMaterial);
-      pwdBytes.fill(0);
-      rawMaterial.fill(0);
-      return ek;
+      try {
+         return await this._pbkdf2CipherKey(rawMaterial);
+      } finally {
+         pwdBytes.fill(0);
+         rawMaterial.fill(0);
+      }
    }
 
    protected override async _genSigningKey(): Promise<Uint8Array<ArrayBuffer>> {

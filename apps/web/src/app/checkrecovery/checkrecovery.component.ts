@@ -70,7 +70,8 @@ export class CheckRecoveryComponent implements OnInit, OnDestroy {
          .pipe(takeUntilDestroyed(this._destroyRef))
          .subscribe(() => {
             this.error.set('');
-            // Clear before navigating so the credential is not briefly visible during the transition
+            // Clear before navigating so the words and credential are not briefly visible during the transition
+            this.recoveryWords.set('');
             this._clearSheet();
             this._router.navigateByUrl('/');
          });

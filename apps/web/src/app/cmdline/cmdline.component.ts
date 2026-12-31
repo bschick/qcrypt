@@ -89,8 +89,13 @@ export class CmdLineComponent implements OnInit, OnDestroy {
          .reauthenticate()
          .then(async () => {
             const userCred = await this.authSvc.getUserCred();
-            this.userCredential.set(bytesToBase64(userCred));
-            userCred.fill(0);
+            try {
+               if (this.authSvc.hasSession()) {
+                  this.userCredential.set(bytesToBase64(userCred));
+               }
+            } finally {
+               userCred.fill(0);
+            }
          })
          .catch((err) => {
             console.error(err);
