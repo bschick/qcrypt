@@ -242,7 +242,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
    ngOnDestroy() {
       this._sessionAbort.abort(new ProcessCancelled());
-      this._clearPassword();
+      this.clearPassword();
       if (this._signinDialogRef) {
          this._signinDialogRef.close();
          this._signinDialogRef = undefined;
@@ -260,7 +260,8 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          }
          this._sessionAbort.abort(new ProcessCancelled());
          this._sessionAbort = new AbortController();
-         this.privacyClear();
+         this.clearPassword();
+         this.onClearClear();
          this.onClearCipher();
          if (data.event === AuthEvent.Logout) {
             this.options().detachOptions();
@@ -308,7 +309,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
    private _timerTick() {
       if (Date.now() > this._cacheTimeout) {
-         this.privacyClear();
+         this.clearPassword();
       }
       let result = 0;
       if (this.pwdCached()) {
@@ -330,7 +331,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
       this._intervalId = setInterval(() => this._timerTick(), 1000);
    }
 
-   private _clearPassword() {
+   protected clearPassword() {
       this.pwdCached.set(false);
       if (this._cachedPassword) {
          this._cachedPassword.fill(0);
@@ -348,7 +349,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
 
    protected visibilitychange() {
       if (document.hidden && this.options().visClear) {
-         this._clearPassword();
+         this.clearPassword();
          if (this._clearFile || this.clearText()) {
             this.onClearClear();
             this._showClearedNote();
@@ -381,7 +382,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    }
 
    protected onPwdOptionsChange() {
-      this._clearPassword();
+      this.clearPassword();
    }
 
    protected toastMessage(msg: string) {
@@ -442,11 +443,6 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
       }
    }
 
-   protected privacyClear() {
-      this._clearPassword();
-      this.onClearClear();
-   }
-
    private async _passwordProvider(
       cdInfo: CipherDataInfo,
       encrypting: boolean,
@@ -488,7 +484,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
    }
 
    private async _askForPassword(cdInfo: CipherDataInfo, encrypting: boolean): Promise<[string, string]> {
-      this._clearPassword();
+      this.clearPassword();
       return new Promise((resolve, reject) => {
          const dialogRef = this._sessionDialogs.open(PasswordDialog, {
             data: {
@@ -512,7 +508,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
                // caught as an error, just cancelation
                reject(new ProcessCancelled());
             } else {
-               this._clearPassword();
+               this.clearPassword();
                if (this.options().cacheTime > 0 && result[0] && cdInfo.lpEnd === 1) {
                   const encoder = new TextEncoder();
                   this._cachedPassword = encoder.encode(result[0]);
@@ -566,7 +562,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          if (this.options().loops > 1) {
             // it's confusing to use cached password when looping so
             // start from scratch
-            this._clearPassword();
+            this.clearPassword();
          }
 
          const [clearStream, streamSize] = this._getClearStream();
@@ -595,11 +591,6 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
             this._welcomed = true;
             localStorage.setItem(`${this._authSvc.userId}welcomed`, 'yup');
          }
-
-         /* A bit torn about always clearing this when not caching...
-         if (completed && !this.pwdCached()) {
-            this.onClearClear();
-         }*/
       } catch (something) {
          if (!ProcessCancelled.isProcessCancelled(something) && !sessionSignal.aborted) {
             console.error(something);
@@ -651,7 +642,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
          if (this.options().loops > 1) {
             // it's confusing to use cached password when looping so
             // start from scratch
-            this._clearPassword();
+            this.clearPassword();
          }
 
          const [clearStream, streamSize] = this._getClearStream();
@@ -785,7 +776,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
       } catch (something) {
          if (!ProcessCancelled.isProcessCancelled(something) && !sessionSignal.aborted) {
             console.error(something);
-            this._clearPassword();
+            this.clearPassword();
             this._showClearError(
                decryptionErrorMessage(something, 'passkey') ??
                   'Decryption failed because the password or passkey is incorrect, or the cipher armor is not valid.',
@@ -881,7 +872,7 @@ export class CoreComponent implements OnInit, AfterViewInit, OnDestroy {
       } catch (something) {
          if (!ProcessCancelled.isProcessCancelled(something) && !sessionSignal.aborted) {
             console.error(something);
-            this._clearPassword();
+            this.clearPassword();
             this._showClearError(
                decryptionErrorMessage(something, 'passkey') ??
                   'Decryption failed because the password or passkey is incorrect, or the cipher armor is not valid.',

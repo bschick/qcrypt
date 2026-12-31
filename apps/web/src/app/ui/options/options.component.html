@@ -91,7 +91,7 @@ SOFTWARE. -->
             <input type="number" min="0" [max]="ACTIVITY_TIMEOUT" step="10" matInput [(ngModel)]="cacheTimeInput"
             (ngModelChange)="onCacheTimeChange($event)"
             (blur)="onBlurCacheTime()"
-            matTooltip="Number of seconds until your clear text and cached password are automatically flushed" />
+            matTooltip="Number of seconds until your cached password is cleared" />
           </mat-form-field>
         </div>
         <div>

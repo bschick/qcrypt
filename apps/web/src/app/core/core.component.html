@@ -75,9 +75,9 @@ SOFTWARE. -->
     <span class="flx-buttons">
       <button
         mat-raised-button
-        (click)="privacyClear()"
+        (click)="clearPassword()"
         class="top-button mleft15 clear-button"
-        matTooltip="Forget cached password and decrypted text"
+        matTooltip="Forget cached password"
         [disabled]="showProgress() ? 'true' : 'false'"
         [style.visibility]="pwdCached() ? 'visible' : 'hidden'">
         {{ "&nbsp;Flush&nbsp; (" + secondsRemaining() + ")" }}

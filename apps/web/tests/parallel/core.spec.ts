@@ -74,7 +74,6 @@ test.describe('main page', () => {
       await expect(flush).toHaveText(/\((4|3)\)/);
       await expect(flush).toHaveText(/\(1\)/, { timeout: 6000 });
       await expect(flush).toBeHidden({ timeout: 6000 });
-      await expect(clearInput).toHaveValue('');
    });
 
    testWithAuth('URL text loads with a warning that clears once the text is erased', async ({ authFixture }) => {

@@ -1301,12 +1301,10 @@ const ELEMENT_DATA: FAQElement[] = [
       answer: `These options control what information is visible in the Quick Crypt UI
       by default and when that information is automatically cleared.
       <p><b>Cache Time</b> is the number of
-      seconds that <i>passwords</i> and <i>cleartext</i> are held in memory until
-      automatically cleared. The default is 0, which immediately clears both values
-      after encryption. Setting this to greater than 0 will store the last password
-      and cleartext for that many seconds.
-      This is useful when you want to encrypt or decrypt multiple items using the
-      same password.</p><p><b>Clear When Hidden</b> automatically clears cached password
+      seconds that the last password you entered is held in memory until it is
+      cleared. The default is 0, which means passwords are not cached.
+      Setting this to greater than 0 is useful when you want to encrypt or decrypt
+      multiple items using the same password.</p><p><b>Clear When Hidden</b> automatically clears cached password
       and cleartext values when the browser tab displaying Quick Crypt is hidden,
       for example, when a screen lock occurs. Clearing occurs even when there is
       "Cache Time" remaining.</p><p><b>Hide Passwords</b> obscures passwords as you type
