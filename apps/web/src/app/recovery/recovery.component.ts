@@ -86,8 +86,11 @@ export class RecoveryComponent implements OnInit {
                if (this.validRecoveryLink() && this.authenticated()) {
                   try {
                      const userCred = await this._authSvc.getUserCred();
-                     this.selfRecovery.set(this._recoverUserCred === bytesToBase64(userCred));
-                     userCred.fill(0);
+                     try {
+                        this.selfRecovery.set(this._recoverUserCred === bytesToBase64(userCred));
+                     } finally {
+                        userCred.fill(0);
+                     }
                   } catch (err) {
                      console.error(err);
                      this.error.set('Could not read your user credential, try again');

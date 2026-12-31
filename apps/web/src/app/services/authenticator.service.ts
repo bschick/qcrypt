@@ -1490,15 +1490,16 @@ export class AuthenticatorService {
       }
 
       const userHandle = createHandle(userId, userCred);
-      const { regResponse, prfKey } = await this._startRegistration(regOptions, prf, userHandle);
 
       try {
+         const { regResponse, prfKey } = await this._startRegistration(regOptions, prf, userHandle);
          let passkeyUserCredEnc: string | undefined;
          if (prf) {
             if (!prfKey) {
                this._signalUnknownCredential(regResponse.id);
                throw new PrfUnsupportedError();
             }
+            // prfEncrypt wipes prfKey
             passkeyUserCredEnc = await prfEncrypt(userCred, prfKey, userId);
          }
 
@@ -1522,9 +1523,6 @@ export class AuthenticatorService {
          return await this._loginUser(serverLoginUserInfo, userCred, expected);
       } finally {
          userCred.fill(0);
-         if (prfKey) {
-            prfKey.fill(0);
-         }
       }
    }
 
