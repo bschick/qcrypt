@@ -13,7 +13,8 @@
     </p>
     @if (authSvc.hasRecoveryId()) {
       <p>
-        If you have lost your recovery words or are concerned they have been stolen, you should regenerate them.
+        If you have lost your recovery words or are concerned
+        <a [routerLink]="'/help/faqs/d04'">they have been stolen</a>, you should regenerate them.
         <b>
           Once you click the button below, your current recovery words will be invalid and no longer able to recover
           your account.

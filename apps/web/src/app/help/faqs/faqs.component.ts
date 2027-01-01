@@ -772,13 +772,12 @@ const ELEMENT_DATA: FAQElement[] = [
       position: 0,
       question: "What should I do if someone I don't trust obtains my recovery word pattern?",
       answer: `Your data is still protected by your encryption passwords, but your
-      Quick Crypt account is at risk because recovery words are used to replace
-      your passkeys.
-      <p>If someone you do not trust gains access to your recovery words but has
-      not used them, simply <a href="/regenrecovery">change your recovery word
-      pattern</a>. Your recovery words have not been used
-      if your passkeys are unchanged.</p><p>If an untrusted party has used or
-      changed your recovery words, your encrypted data is still protected by
+      Quick Crypt account is at risk because recovery words can be used to obtain
+      your user credential and replace your passkeys.
+      <p>If you believe your recovery words have not been used, simply
+      <a href="/regenrecovery">change your recovery word pattern</a>.</p>
+      <p>If an untrusted party has used
+      your recovery words or you are not sure, your encrypted data is still protected by
       your encryption passwords, but your account is compromised and your data is
       less secure. We recommend creating a new Quick Crypt account, re-encrypting your
       data, and then deleting your previous account.</p>`,
